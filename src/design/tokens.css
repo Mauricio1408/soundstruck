@@ -1,0 +1,89 @@
+/* SoundStruck v2 design tokens: a Figma homage with roles instead of rainbow.
+   Every accent has one job, so colour carries meaning on the stage. */
+@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap");
+
+:root {
+  /* Surface */
+  --ss-bg: #0b0b10;
+  --ss-bg-raised: #13131a;
+  --ss-surface: rgb(255 255 255 / 0.04);
+  --ss-surface-hover: rgb(255 255 255 / 0.07);
+  --ss-surface-active: rgb(255 255 255 / 0.1);
+  --ss-border: rgb(255 255 255 / 0.08);
+  --ss-border-strong: rgb(255 255 255 / 0.16);
+
+  /* Text */
+  --ss-text: #f5f5f7;
+  --ss-text-muted: rgb(245 245 247 / 0.62);
+  --ss-text-faint: rgb(245 245 247 / 0.4);
+
+  /* Figma accents, each with one role */
+  --ss-live: #f24e1e;   /* recording, live, count-in */
+  --ss-miss: #ff7262;   /* off-pitch, errors */
+  --ss-coach: #a259ff;  /* the coach: blob core, coach bubbles, primary CTA */
+  --ss-target: #1abcfe; /* target melody, piano roll, focus ring */
+  --ss-hit: #0acf83;    /* on-pitch, success, streaks */
+  --ss-close: #ffc700;  /* within 100 cents: nearly there */
+
+  /* Type */
+  --ss-font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  --ss-font-ui: "Inter", system-ui, sans-serif;
+  --ss-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --ss-text-xs: 0.75rem;
+  --ss-text-sm: 0.875rem;
+  --ss-text-md: 1rem;
+  --ss-text-lg: 1.25rem;
+  --ss-text-xl: clamp(1.5rem, 1.1rem + 1.4vw, 2rem);
+  --ss-text-2xl: clamp(2rem, 1.3rem + 2.8vw, 3.25rem);
+  --ss-text-hero: clamp(2.75rem, 1.6rem + 5vw, 5.5rem);
+
+  /* Shape and space */
+  --ss-radius-sm: 10px;
+  --ss-radius-md: 16px;
+  --ss-radius-lg: 24px;
+  --ss-radius-xl: 32px;
+  --ss-gap: clamp(12px, 1.2vw, 20px);
+  --ss-tap: 44px; /* minimum touch target */
+
+  /* Motion. Springs for things you touch, eases for things that enter and leave. */
+  --ss-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ss-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ss-dur-fast: 120ms;
+  --ss-dur-base: 220ms;
+  --ss-dur-slow: 380ms;
+
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ss-dur-fast: 0ms;
+    --ss-dur-base: 0ms;
+    --ss-dur-slow: 0ms;
+  }
+}
+
+html,
+body {
+  background: var(--ss-bg);
+  color: var(--ss-text);
+  font-family: var(--ss-font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ss-target);
+  outline-offset: 2px;
+}
+
+.ss-display {
+  font-family: var(--ss-font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.02em;
+  line-height: 1.02;
+}
+
+.ss-mono {
+  font-family: var(--ss-font-mono);
+  font-variant-numeric: tabular-nums;
+}
