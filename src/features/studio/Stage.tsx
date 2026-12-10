@@ -78,7 +78,7 @@ export function Stage() {
       )}
 
       {/* 1. Song title + progress scrubber */}
-      <div className="relative z-10 flex flex-col gap-2.5">
+      <div className="relative z-20 flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <h1 className="ss-display truncate text-[length:var(--ss-text-xl)] font-bold text-[var(--ss-text)]">
@@ -124,7 +124,7 @@ export function Stage() {
       {/* 2. Center stage: VoiceBlob + Coach speech bubble + CountIn */}
       <div className="relative z-10 my-1 flex min-h-0 flex-1 flex-col items-center justify-center">
         <div
-          className={`flex min-h-0 flex-1 items-center justify-center overflow-hidden transition-opacity duration-[var(--ss-dur-slow)] ${
+          className={`flex min-h-0 flex-1 items-center justify-center transition-opacity duration-[var(--ss-dur-slow)] ${
             cameraAsBackground && media.cameraOn
               ? "opacity-45 scale-75"
               : "scale-[0.62] sm:scale-[0.78] xl:scale-90"
@@ -139,7 +139,7 @@ export function Stage() {
 
         {/* Throttled Coach Bubble */}
         <div
-          className="pointer-events-none flex w-full shrink-0 items-center justify-center gap-3 pt-1 lg:absolute lg:bottom-2 lg:left-0 lg:right-0 lg:justify-between lg:pt-0"
+          className="pointer-events-none relative z-10 flex w-full shrink-0 items-center justify-center gap-3 pt-1 lg:absolute lg:bottom-2 lg:left-0 lg:right-0 lg:justify-between lg:pt-0"
           aria-live="polite"
         >
           <div className="inline-flex items-center gap-2.5 rounded-[var(--ss-radius-md)] border border-[var(--ss-border-strong)] bg-[var(--ss-bg)]/85 px-3 py-2 backdrop-blur-md">
@@ -174,7 +174,7 @@ export function Stage() {
       </div>
 
       {/* 3. Lyrics track + 4. PitchWave piano roll & CentsNeedle + 5. Transport */}
-      <div className="relative z-10 flex flex-col gap-3">
+      <div className="relative z-20 flex flex-col gap-3">
         <LyricsTrack />
 
         <div className="flex h-24 sm:h-28 items-stretch gap-2.5">
