@@ -1,15 +1,32 @@
-// Camera, recording, guide-melody synthesis, frame capture, and clip export.
+// Camera, recording, guide-melody synthesis, real audio-track playback, and clip export.
 // Microphone capture and pitch tracking live in usePitch.ts; recording borrows its audio track.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { noteToFreq, type Song } from "../content/songs";
+import { getTimedNotes, noteToFreq, type Song } from "../content/songs";
+import { extensionForMime, pickRecorderMime } from "./mediaUtils";
 
 interface MelodyClock {
   fromSec: number;
   startCtxTime: number;
 }
 
+export interface StartRecordingOptions {
+  includeBackingTrack?: boolean;
+}
+
+const CAMERA_STORAGE_KEY = "soundstruck:cameraDeviceId";
+const VIRTUAL_CAM_RE = /virtual|phone link|obs|snap camera|iriun|droidcam|manycam/i;
+
+function readStoredCameraId(): string {
+  try {
+    return localStorage.getItem(CAMERA_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function useMedia(micStreamRef?: { current: MediaStream | null }) {
   const [cameraOn, setCameraOn] = useState(false);
+  const [cameraDeviceId, setCameraDeviceIdState] = useState<string>(readStoredCameraId);
   const [recording, setRecording] = useState(false);
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [recordedMime, setRecordedMime] = useState<string>("audio/webm");
@@ -21,6 +38,7 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
   const camStreamRef = useRef<MediaStream | null>(null);
   const camReqIdRef = useRef(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const mixCtxRef = useRef<AudioContext | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const detachTrackListenersRef = useRef<(() => void) | null>(null);
   const stopResolveRef = useRef<((url: string | null) => void) | null>(null);
@@ -28,7 +46,11 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
   const playbackCtxRef = useRef<AudioContext | null>(null);
   const oscillatorsRef = useRef<OscillatorNode[]>([]);
   const masterGainRef = useRef<GainNode | null>(null);
+  const backingDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const melodyClockRef = useRef<MelodyClock | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioMediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const usingAudioElRef = useRef(false);
   const recordedBlobRef = useRef<Blob | null>(null);
   const recordedUrlRef = useRef<string | null>(null);
   const recordedMimeRef = useRef<string>("audio/webm");
@@ -40,8 +62,17 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
     if (!AudioCtx) return null;
     if (!playbackCtxRef.current || playbackCtxRef.current.state === "closed") {
       playbackCtxRef.current = new AudioCtx();
+      backingDestRef.current = null;
+      audioMediaSourceRef.current = null;
     }
     return playbackCtxRef.current;
+  }, []);
+
+  const ensureBackingDest = useCallback((ctx: AudioContext): MediaStreamAudioDestinationNode => {
+    if (!backingDestRef.current) {
+      backingDestRef.current = ctx.createMediaStreamDestination();
+    }
+    return backingDestRef.current;
   }, []);
 
   const unlockAudio = useCallback(() => {
@@ -76,7 +107,21 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
     }
   }, []);
 
-  const startCamera = useCallback(async () => {
+  const setCameraDeviceId = useCallback((id: string) => {
+    setCameraDeviceIdState(id);
+    try {
+      if (id) localStorage.setItem(CAMERA_STORAGE_KEY, id);
+      else localStorage.removeItem(CAMERA_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const startCamera = useCallback(async (deviceId?: string) => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setError("Camera access requires HTTPS or localhost in a modern browser.");
+      return false;
+    }
     const reqId = ++camReqIdRef.current;
     camStreamRef.current?.getTracks().forEach((t) => t.stop());
     camStreamRef.current = null;
@@ -87,6 +132,8 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
         return;
       }
       camStreamRef.current = stream;
+      const activeId = stream.getVideoTracks()[0]?.getSettings()?.deviceId ?? deviceId ?? "";
+      if (activeId) setCameraDeviceId(activeId);
       if (videoElRef.current) {
         videoElRef.current.srcObject = stream;
         videoElRef.current.play().catch(() => {});
@@ -96,13 +143,29 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       setError(null);
     };
 
+    // If no explicit deviceId was passed, prefer a real physical webcam over virtual cameras
+    // (like Windows Phone Link or OBS Virtual Camera) when labels are available.
+    let targetDeviceId = deviceId?.trim() || "";
+    if (!targetDeviceId && navigator.mediaDevices.enumerateDevices) {
+      try {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const cams = list.filter((d) => d.kind === "videoinput" && d.deviceId);
+        const physical = cams.find((c) => c.label && !VIRTUAL_CAM_RE.test(c.label));
+        if (physical) targetDeviceId = physical.deviceId;
+      } catch {
+        /* fall back to default */
+      }
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
-      });
+      const videoConstraint: MediaTrackConstraints = targetDeviceId
+        ? { deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        : { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } };
+      const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
       attachStream(stream);
+      return true;
     } catch (e: unknown) {
-      if (!mountedRef.current || reqId !== camReqIdRef.current) return;
+      if (!mountedRef.current || reqId !== camReqIdRef.current) return false;
       const err = e as { name?: string; message?: string };
       const name = err?.name ?? "";
       if (name === "NotAllowedError" || name === "PermissionDeniedError") {
@@ -110,22 +173,34 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
           "Camera permission was denied. Allow access from your browser's address bar, then try again.",
         );
       } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-        setError("No camera found on this device.");
+        setError("Selected camera was not found. Pick another camera or check your connection.");
       } else if (name === "NotReadableError" || name === "TrackStartError") {
-        setError("Camera is in use by another application. Close it and try again.");
+        setError("That camera is in use by another app or locked by Windows. Close it and try again.");
       } else if (name === "OverconstrainedError") {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+          // Retry keeping the exact chosen device (without forcing 1280x720) before falling back.
+          const retryVideo: MediaTrackConstraints | boolean = targetDeviceId
+            ? { deviceId: { exact: targetDeviceId } }
+            : true;
+          const stream = await navigator.mediaDevices.getUserMedia({ video: retryVideo });
           attachStream(stream);
-          return;
+          return true;
         } catch {
           if (mountedRef.current && reqId === camReqIdRef.current) {
-            setError("Camera access failed. Please check your browser settings.");
+            setError("Could not open the selected camera. Try another device.");
           }
         }
       } else {
         setError(`Camera access failed: ${err?.message ?? "Unknown error"}.`);
       }
+      return false;
+    }
+  }, [setCameraDeviceId]);
+
+  const cleanupMixCtx = useCallback(() => {
+    if (mixCtxRef.current) {
+      mixCtxRef.current.close().catch(() => {});
+      mixCtxRef.current = null;
     }
   }, []);
 
@@ -139,6 +214,7 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       setRecStartTime(null);
     }
     if (!rec || rec.state === "inactive") {
+      cleanupMixCtx();
       return Promise.resolve(null);
     }
     return new Promise<string | null>((resolve) => {
@@ -147,106 +223,143 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
         rec.stop();
       } catch {
         stopResolveRef.current = null;
+        cleanupMixCtx();
         resolve(null);
       }
     });
-  }, []);
+  }, [cleanupMixCtx]);
 
-  const startRecording = useCallback(() => {
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      return;
-    }
-    if (typeof MediaRecorder === "undefined") {
-      setError("Recording isn't supported in this browser.");
-      return;
-    }
-    const tracks: MediaStreamTrack[] = [];
-    if (micStreamRef?.current) {
-      tracks.push(...micStreamRef.current.getAudioTracks().filter((t) => t.readyState === "live"));
-    }
-    if (camStreamRef.current) {
-      tracks.push(...camStreamRef.current.getVideoTracks().filter((t) => t.readyState === "live"));
-    }
-    if (tracks.length === 0) {
-      setError("Turn on the microphone or camera before recording.");
-      return;
-    }
-    const stream = new MediaStream(tracks);
-    const hasVideo = stream.getVideoTracks().length > 0;
-    const preferredMime = hasVideo ? "video/webm" : "audio/webm";
-    const mime =
-      typeof MediaRecorder.isTypeSupported === "function" &&
-      MediaRecorder.isTypeSupported(preferredMime)
-        ? preferredMime
-        : "";
+  const startRecording = useCallback(
+    (opts: StartRecordingOptions = {}) => {
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        return;
+      }
+      if (typeof MediaRecorder === "undefined") {
+        setError("Recording isn't supported in this browser.");
+        return;
+      }
+      const micTracks = micStreamRef?.current
+        ? micStreamRef.current.getAudioTracks().filter((t) => t.readyState === "live")
+        : [];
+      const videoTracks = camStreamRef.current
+        ? camStreamRef.current.getVideoTracks().filter((t) => t.readyState === "live")
+        : [];
 
-    chunksRef.current = [];
-    try {
-      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-      const finalMime = rec.mimeType || preferredMime;
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      rec.onstop = () => {
-        detachTrackListenersRef.current?.();
-        detachTrackListenersRef.current = null;
-        if (recorderRef.current === rec) {
-          recorderRef.current = null;
+      if (micTracks.length === 0 && videoTracks.length === 0) {
+        setError("Turn on the microphone or camera before recording.");
+        return;
+      }
+
+      const finalTracks: MediaStreamTrack[] = [...videoTracks];
+      const watchedTracks: MediaStreamTrack[] = [...micTracks, ...videoTracks];
+
+      cleanupMixCtx();
+      const shouldMixBacking = opts.includeBackingTrack !== false && micTracks.length > 0;
+      if (shouldMixBacking) {
+        try {
+          const ctx = getPlaybackContext();
+          if (ctx) {
+            const backingDest = ensureBackingDest(ctx);
+            const mixCtx = new AudioContext();
+            mixCtxRef.current = mixCtx;
+            const outDest = mixCtx.createMediaStreamDestination();
+            mixCtx.createMediaStreamSource(new MediaStream(micTracks)).connect(outDest);
+            if (backingDest.stream.getAudioTracks().length > 0) {
+              const backingGain = mixCtx.createGain();
+              backingGain.gain.value = 0.7;
+              mixCtx.createMediaStreamSource(backingDest.stream).connect(backingGain).connect(outDest);
+            }
+            finalTracks.push(...outDest.stream.getAudioTracks());
+          } else {
+            finalTracks.push(...micTracks);
+          }
+        } catch {
+          cleanupMixCtx();
+          finalTracks.push(...micTracks);
         }
-        const resolveStop = stopResolveRef.current;
-        stopResolveRef.current = null;
-        if (!mountedRef.current) {
-          resolveStop?.(null);
-          return;
-        }
-        const blob = new Blob(chunksRef.current, { type: finalMime });
-        recordedBlobRef.current = blob;
-        if (recordedUrlRef.current) URL.revokeObjectURL(recordedUrlRef.current);
-        const nextUrl = URL.createObjectURL(blob);
-        recordedUrlRef.current = nextUrl;
-        recordedMimeRef.current = finalMime;
-        setRecordedUrl(nextUrl);
-        setRecordedMime(finalMime);
-        setRecording(false);
-        setRecStartTime(null);
-        resolveStop?.(nextUrl);
-      };
-      rec.onerror = () => {
-        detachTrackListenersRef.current?.();
-        detachTrackListenersRef.current = null;
-        if (recorderRef.current === rec) {
-          recorderRef.current = null;
-        }
-        const resolveStop = stopResolveRef.current;
-        stopResolveRef.current = null;
-        if (mountedRef.current) {
+      } else {
+        finalTracks.push(...micTracks);
+      }
+
+      const stream = new MediaStream(finalTracks);
+      const hasVideo = videoTracks.length > 0;
+      const mime = pickRecorderMime(hasVideo);
+
+      chunksRef.current = [];
+      try {
+        const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        const finalMime = rec.mimeType || mime || (hasVideo ? "video/webm" : "audio/webm");
+        rec.ondataavailable = (e) => {
+          if (e.data.size > 0) chunksRef.current.push(e.data);
+        };
+        rec.onstop = () => {
+          detachTrackListenersRef.current?.();
+          detachTrackListenersRef.current = null;
+          cleanupMixCtx();
+          if (recorderRef.current === rec) {
+            recorderRef.current = null;
+          }
+          const resolveStop = stopResolveRef.current;
+          stopResolveRef.current = null;
+          if (!mountedRef.current) {
+            resolveStop?.(null);
+            return;
+          }
+          const blob = new Blob(chunksRef.current, { type: finalMime });
+          recordedBlobRef.current = blob;
+          if (recordedUrlRef.current) URL.revokeObjectURL(recordedUrlRef.current);
+          const nextUrl = URL.createObjectURL(blob);
+          recordedUrlRef.current = nextUrl;
+          recordedMimeRef.current = finalMime;
+          setRecordedUrl(nextUrl);
+          setRecordedMime(finalMime);
           setRecording(false);
           setRecStartTime(null);
-          setError("Recording stopped unexpectedly.");
-        }
-        resolveStop?.(null);
-      };
-      const onTrackEnded = () => {
-        if (recorderRef.current === rec && rec.state !== "inactive") {
-          void stopRecording();
-        }
-      };
-      tracks.forEach((t) => t.addEventListener("ended", onTrackEnded));
-      detachTrackListenersRef.current = () => {
-        tracks.forEach((t) => t.removeEventListener("ended", onTrackEnded));
-      };
-      recorderRef.current = rec;
-      rec.start();
-      setRecording(true);
-      setRecStartTime(Date.now());
-      setError(null);
-    } catch {
-      detachTrackListenersRef.current?.();
-      detachTrackListenersRef.current = null;
-      recorderRef.current = null;
-      setError("Could not start recording. Check your microphone or camera.");
-    }
-  }, [micStreamRef, stopRecording]);
+          resolveStop?.(nextUrl);
+        };
+        rec.onerror = () => {
+          detachTrackListenersRef.current?.();
+          detachTrackListenersRef.current = null;
+          cleanupMixCtx();
+          if (recorderRef.current === rec) {
+            recorderRef.current = null;
+          }
+          const resolveStop = stopResolveRef.current;
+          stopResolveRef.current = null;
+          if (mountedRef.current) {
+            setRecording(false);
+            setRecStartTime(null);
+            setError("Recording stopped unexpectedly.");
+          }
+          resolveStop?.(null);
+        };
+        const onTrackEnded = () => {
+          if (recorderRef.current === rec && rec.state !== "inactive") {
+            if (mountedRef.current) {
+              setError("Recording stopped because the microphone or camera turned off.");
+            }
+            void stopRecording();
+          }
+        };
+        watchedTracks.forEach((t) => t.addEventListener("ended", onTrackEnded));
+        detachTrackListenersRef.current = () => {
+          watchedTracks.forEach((t) => t.removeEventListener("ended", onTrackEnded));
+        };
+        recorderRef.current = rec;
+        rec.start(1000);
+        setRecording(true);
+        setRecStartTime(Date.now());
+        setError(null);
+      } catch {
+        detachTrackListenersRef.current?.();
+        detachTrackListenersRef.current = null;
+        cleanupMixCtx();
+        recorderRef.current = null;
+        setError("Could not start recording. Check your microphone or camera.");
+      }
+    },
+    [micStreamRef, stopRecording, cleanupMixCtx, getPlaybackContext, ensureBackingDest],
+  );
 
   const captureFrame = useCallback((): string | null => {
     const v = videoElRef.current;
@@ -260,8 +373,17 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
     return canvas.toDataURL("image/png");
   }, []);
 
+  const stopAudioTrack = useCallback(() => {
+    usingAudioElRef.current = false;
+    const el = audioElRef.current;
+    if (el) {
+      el.pause();
+    }
+  }, []);
+
   const stopMelody = useCallback(() => {
     melodyClockRef.current = null;
+    stopAudioTrack();
     for (const osc of oscillatorsRef.current) {
       osc.onended = null;
       try {
@@ -284,7 +406,7 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       }
       masterGainRef.current = null;
     }
-  }, []);
+  }, [stopAudioTrack]);
 
   const playMelody = useCallback(
     (song: Song, fromSec = 0): { startCtxTime: number } | null => {
@@ -293,22 +415,54 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       if (!ctx) return null;
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
 
+      const backingDest = ensureBackingDest(ctx);
+
+      // Real audio track (Jamendo CC stream or local BYO MP3/WAV)
+      if (song.audioUrl) {
+        let el = audioElRef.current;
+        if (!el) {
+          el = new Audio();
+          el.crossOrigin = "anonymous";
+          el.preload = "auto";
+          audioElRef.current = el;
+        }
+        if (el.src !== song.audioUrl) {
+          el.src = song.audioUrl;
+        }
+        if (!audioMediaSourceRef.current) {
+          try {
+            const srcNode = ctx.createMediaElementSource(el);
+            srcNode.connect(ctx.destination);
+            srcNode.connect(backingDest);
+            audioMediaSourceRef.current = srcNode;
+          } catch {
+            /* fallback to direct HTMLAudio playback if CORS blocks Web Audio routing */
+          }
+        }
+        el.currentTime = Math.max(0, fromSec);
+        usingAudioElRef.current = true;
+        el.play().catch(() => {
+          if (mountedRef.current) {
+            setError("Could not play this track. Try pressing Play again or pick another song.");
+          }
+        });
+        return { startCtxTime: ctx.currentTime };
+      }
+
       const master = ctx.createGain();
       master.gain.value = 0.5;
       master.connect(ctx.destination);
+      master.connect(backingDest);
       masterGainRef.current = master;
 
-      const secPerBeat = 60 / song.bpm;
       const startCtxTime = ctx.currentTime + 0.05;
-      let noteStart = 0;
       const scheduled: OscillatorNode[] = [];
+      const timed = getTimedNotes(song);
 
-      song.melody.forEach((n) => {
-        const dur = n.beats * secPerBeat;
-        const noteEnd = noteStart + dur;
-        if (noteEnd > fromSec) {
-          const startAt = startCtxTime + Math.max(0, noteStart - fromSec);
-          const playDur = noteEnd - Math.max(noteStart, fromSec);
+      for (const n of timed) {
+        if (n.endSec > fromSec) {
+          const startAt = startCtxTime + Math.max(0, n.startSec - fromSec);
+          const playDur = n.endSec - Math.max(n.startSec, fromSec);
           const freq = noteToFreq(n.note);
           if (freq > 0 && playDur > 0) {
             const osc = ctx.createOscillator();
@@ -329,17 +483,19 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
             scheduled.push(osc);
           }
         }
-        noteStart = noteEnd;
-      });
+      }
 
       oscillatorsRef.current = scheduled;
       melodyClockRef.current = { fromSec, startCtxTime };
       return { startCtxTime };
     },
-    [getPlaybackContext, stopMelody],
+    [getPlaybackContext, ensureBackingDest, stopMelody],
   );
 
   const getSongTime = useCallback((): number | null => {
+    if (usingAudioElRef.current && audioElRef.current) {
+      return audioElRef.current.currentTime;
+    }
     const clock = melodyClockRef.current;
     const ctx = playbackCtxRef.current;
     if (!clock || !ctx || ctx.state !== "running") return null;
@@ -373,31 +529,29 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
     [getPlaybackContext],
   );
 
-  const downloadAs = useCallback((format: "video" | "audio") => {
+  const downloadRecording = useCallback(() => {
     const blob = recordedBlobRef.current;
     if (!blob) return;
+    const mime = recordedMimeRef.current;
+    const hasVideo = mime.toLowerCase().includes("video");
+    const ext = extensionForMime(mime, hasVideo);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `soundstruck-recording.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, []);
 
-    if (format === "audio" && recordedMimeRef.current.includes("video")) {
-      const audioBlob = new Blob(chunksRef.current, { type: "audio/webm" });
-      const url = URL.createObjectURL(audioBlob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "soundstruck-recording.weba";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } else {
-      const ext = format === "video" ? "webm" : "weba";
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `soundstruck-recording.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const clearRecording = useCallback(() => {
+    recordedBlobRef.current = null;
+    if (recordedUrlRef.current) {
+      URL.revokeObjectURL(recordedUrlRef.current);
+      recordedUrlRef.current = null;
     }
+    setRecordedUrl(null);
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
@@ -409,6 +563,7 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       camReqIdRef.current += 1;
       detachTrackListenersRef.current?.();
       detachTrackListenersRef.current = null;
+      cleanupMixCtx();
       const resolveStop = stopResolveRef.current;
       stopResolveRef.current = null;
       resolveStop?.(null);
@@ -429,6 +584,11 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
       stopMelody();
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current.src = "";
+        audioElRef.current = null;
+      }
       playbackCtxRef.current?.close().catch(() => {});
       playbackCtxRef.current = null;
       if (recordedUrlRef.current) {
@@ -436,11 +596,13 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
         recordedUrlRef.current = null;
       }
     };
-  }, [stopMelody]);
+  }, [stopMelody, cleanupMixCtx]);
 
   return useMemo(
     () => ({
       cameraOn,
+      cameraDeviceId,
+      setCameraDeviceId,
       recording,
       recordedUrl,
       recordedMime,
@@ -459,11 +621,15 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       stopMelody,
       getSongTime,
       playClick,
-      downloadAs,
+      downloadAs: downloadRecording,
+      downloadRecording,
+      clearRecording,
       clearError,
     }),
     [
       cameraOn,
+      cameraDeviceId,
+      setCameraDeviceId,
       recording,
       recordedUrl,
       recordedMime,
@@ -481,7 +647,8 @@ export function useMedia(micStreamRef?: { current: MediaStream | null }) {
       stopMelody,
       getSongTime,
       playClick,
-      downloadAs,
+      downloadRecording,
+      clearRecording,
       clearError,
     ],
   );

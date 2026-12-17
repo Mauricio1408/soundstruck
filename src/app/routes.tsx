@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import {
   createBrowserRouter,
   Navigate,
@@ -7,12 +7,24 @@ import {
   type RouteObject,
 } from "react-router";
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react";
+import { Loader2 } from "lucide-react";
 import { page } from "../design/motion";
+import { AuthProvider, useAuth } from "../state/AuthProvider";
 import { AppProvider, useApp } from "../state/AppProvider";
 import { WelcomeScreen } from "../features/welcome/WelcomeScreen";
-import { OnboardingScreen } from "../features/onboarding/OnboardingScreen";
-import { StudioScreen } from "../features/studio/StudioScreen";
-import { ResultsScreen } from "../features/results/ResultsScreen";
+
+const AuthScreen = lazy(() =>
+  import("../features/auth/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const OnboardingScreen = lazy(() =>
+  import("../features/onboarding/OnboardingScreen").then((m) => ({ default: m.OnboardingScreen })),
+);
+const StudioScreen = lazy(() =>
+  import("../features/studio/StudioScreen").then((m) => ({ default: m.StudioScreen })),
+);
+const ResultsScreen = lazy(() =>
+  import("../features/results/ResultsScreen").then((m) => ({ default: m.ResultsScreen })),
+);
 
 const reducedPage: Variants = {
   initial: { opacity: 0 },
@@ -20,10 +32,34 @@ const reducedPage: Variants = {
   exit: { opacity: 0, transition: { duration: 0.1 } },
 };
 
+function PageFallback() {
+  return (
+    <div className="flex h-dvh w-full items-center justify-center bg-[var(--ss-bg)] text-[var(--ss-text-muted)]">
+      <Loader2 className="h-6 w-6 animate-spin" aria-label="Loading" />
+    </div>
+  );
+}
+
 function FrozenOutlet() {
   const outlet = useOutlet();
   const [frozen] = useState(outlet);
   return frozen;
+}
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, loading, configured } = useAuth();
+  const location = useLocation();
+  if (loading) return <PageFallback />;
+  if (configured && !user) {
+    return (
+      <Navigate
+        to="/auth"
+        replace
+        state={{ from: `${location.pathname}${location.search}`, fromState: location.state }}
+      />
+    );
+  }
+  return <>{children}</>;
 }
 
 function StudioGuard() {
@@ -46,22 +82,26 @@ function RootShell() {
   const shouldReduceMotion = useReducedMotion();
 
   return (
-    <AppProvider>
-      <div className="relative h-full w-full overflow-x-hidden bg-[var(--ss-bg)] text-[var(--ss-text)]">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={location.pathname}
-            variants={shouldReduceMotion ? reducedPage : page}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            className="h-full w-full"
-          >
-            <FrozenOutlet />
-          </motion.div>
-        </AnimatePresence>
-      </div>
-    </AppProvider>
+    <AuthProvider>
+      <AppProvider>
+        <div className="relative h-full w-full overflow-x-hidden bg-[var(--ss-bg)] text-[var(--ss-text)]">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={location.pathname}
+              variants={shouldReduceMotion ? reducedPage : page}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              className="h-full w-full"
+            >
+              <Suspense fallback={<PageFallback />}>
+                <FrozenOutlet />
+              </Suspense>
+            </motion.div>
+          </AnimatePresence>
+        </div>
+      </AppProvider>
+    </AuthProvider>
   );
 }
 
@@ -70,9 +110,31 @@ export const routes: RouteObject[] = [
     element: <RootShell />,
     children: [
       { path: "/", element: <WelcomeScreen /> },
-      { path: "/onboarding", element: <OnboardingScreen /> },
-      { path: "/studio", element: <StudioGuard /> },
-      { path: "/results/:id", element: <ResultsScreen /> },
+      { path: "/auth", element: <AuthScreen /> },
+      {
+        path: "/onboarding",
+        element: (
+          <RequireAuth>
+            <OnboardingScreen />
+          </RequireAuth>
+        ),
+      },
+      {
+        path: "/studio",
+        element: (
+          <RequireAuth>
+            <StudioGuard />
+          </RequireAuth>
+        ),
+      },
+      {
+        path: "/results/:id",
+        element: (
+          <RequireAuth>
+            <ResultsScreen />
+          </RequireAuth>
+        ),
+      },
       { path: "*", element: <Navigate to="/" replace /> },
     ],
   },

@@ -12,6 +12,8 @@ export interface MicOptions {
    * the speakers isn't scored as your voice. Headphones mode (false) keeps the raw signal.
    */
   echoCancellation?: boolean;
+  /** Optional audioinput deviceId from navigator.mediaDevices.enumerateDevices(). */
+  deviceId?: string;
 }
 
 const SILENT: PitchFrame = { hz: 0, clarity: 0, rms: 0 };
@@ -24,12 +26,15 @@ export function usePitch() {
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const nodeRef = useRef<AudioWorkletNode | null>(null);
+  const detachEndedRef = useRef<(() => void) | null>(null);
   const listeners = useRef(new Set<(f: PitchFrame) => void>());
   const reqIdRef = useRef(0);
   const mountedRef = useRef(true);
 
   const stop = useCallback(() => {
     reqIdRef.current += 1;
+    detachEndedRef.current?.();
+    detachEndedRef.current = null;
     nodeRef.current?.port.close();
     nodeRef.current?.disconnect();
     nodeRef.current = null;
@@ -44,7 +49,7 @@ export function usePitch() {
   }, []);
 
   const start = useCallback(
-    async ({ echoCancellation = false }: MicOptions = {}) => {
+    async ({ echoCancellation = false, deviceId }: MicOptions = {}) => {
       if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") {
         setStatus("unavailable");
         setErrorMessage("This browser can't analyse your microphone. Try Chrome, Edge or Arc.");
@@ -57,9 +62,13 @@ export function usePitch() {
       let stream: MediaStream | null = null;
       let ctx: AudioContext | null = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation, noiseSuppression: false, autoGainControl: false },
-        });
+        const audioConstraints: MediaTrackConstraints = {
+          echoCancellation,
+          noiseSuppression: false,
+          autoGainControl: false,
+          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+        };
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
         if (!mountedRef.current || reqId !== reqIdRef.current) {
           stream.getTracks().forEach((t) => t.stop());
           return false;
@@ -78,6 +87,19 @@ export function usePitch() {
         };
         ctx.createMediaStreamSource(stream).connect(node);
         if (ctx.state === "suspended") ctx.resume().catch(() => {});
+
+        const audioTracks = stream.getAudioTracks();
+        const onTrackEnded = () => {
+          if (!mountedRef.current || reqId !== reqIdRef.current) return;
+          stop();
+          setStatus("error");
+          setErrorMessage("Microphone disconnected. Reconnect it and try again.");
+        };
+        audioTracks.forEach((t) => t.addEventListener("ended", onTrackEnded));
+        detachEndedRef.current = () => {
+          audioTracks.forEach((t) => t.removeEventListener("ended", onTrackEnded));
+        };
+
         streamRef.current = stream;
         ctxRef.current = ctx;
         nodeRef.current = node;

@@ -1,5 +1,5 @@
 // Pure scoring: how close the singer is to the target melody, note by note.
-import { noteToFreq, type Song } from "../content/songs";
+import { getTimedNotes, noteToFreq, songDuration, type Song } from "../content/songs";
 
 /** Within this many cents of the target counts as a hit (green). */
 export const HIT_CENTS = 50;
@@ -58,36 +58,43 @@ export interface SessionScore {
 
 /** Start time (s) of every note, plus the end of the song as the last entry. */
 export function noteStarts(song: Song): number[] {
-  const spb = 60 / song.bpm;
-  const out = [0];
-  for (const n of song.melody) out.push(out[out.length - 1] + n.beats * spb);
+  const timed = getTimedNotes(song);
+  if (timed.length === 0) return [0];
+  const out = timed.map((n) => n.startSec);
+  out.push(Math.max(timed[timed.length - 1].endSec, songDuration(song)));
   return out;
 }
 
 /** Streaming scorer: push one pitch frame per tick while the song plays, then read result(). */
 export function createScorer(song: Song) {
-  const starts = noteStarts(song);
-  const targets = song.melody.map((n) => noteToFreq(n.note));
-  const acc = song.melody.map(() => ({ hits: 0, voiced: 0, total: 0, centsSum: 0 }));
+  const timed = getTimedNotes(song);
+  const totalEnd = timed.length > 0 ? Math.max(timed[timed.length - 1].endSec, songDuration(song)) : 0;
+  const targets = timed.map((n) => noteToFreq(n.note));
+  const acc = timed.map(() => ({ hits: 0, voiced: 0, total: 0, centsSum: 0 }));
   let cursor = 0;
 
-  function indexAt(t: number): number {
-    if (t < starts[cursor]) cursor = 0;
-    while (cursor < song.melody.length - 1 && t >= starts[cursor + 1]) cursor++;
-    return cursor;
+  function activeIndexAt(t: number): number {
+    if (timed.length === 0 || t < 0 || t >= totalEnd) return -1;
+    if (cursor >= timed.length || t < timed[cursor].startSec) cursor = 0;
+    while (cursor < timed.length && t >= timed[cursor].endSec) cursor++;
+    if (cursor < timed.length && t >= timed[cursor].startSec && t < timed[cursor].endSec) {
+      return cursor;
+    }
+    return -1; // inside a rest / instrumental gap
   }
 
   return {
     /** Returns the verdict for this frame so the UI can colour live feedback. */
     push(t: number, hz: number, clarity: number): { index: number; verdict: Verdict; cents: number | null } {
-      if (t < 0 || t >= starts[starts.length - 1]) return { index: -1, verdict: "silent", cents: null };
-      const i = indexAt(t);
+      const i = activeIndexAt(t);
+      if (i < 0) return { index: -1, verdict: "silent", cents: null };
+      const note = timed[i];
       const a = acc[i];
       const v = verdict(hz, targets[i], clarity);
       // Every singer scoops into a new note and reacts ~100ms late, so the first slice of each
       // note gets live feedback but isn't scored.
-      const graceS = Math.min(ONSET_GRACE_S, (starts[i + 1] - starts[i]) * 0.25);
-      if (t - starts[i] < graceS) {
+      const graceS = Math.min(ONSET_GRACE_S, (note.endSec - note.startSec) * 0.25);
+      if (t - note.startSec < graceS) {
         return { index: i, verdict: v, cents: v === "silent" ? null : foldedCents(hz, targets[i]) };
       }
       a.total++;
@@ -101,7 +108,7 @@ export function createScorer(song: Song) {
     },
 
     result(): SessionScore {
-      const notes: NoteScore[] = song.melody.map((n, i) => {
+      const notes: NoteScore[] = timed.map((n, i) => {
         const a = acc[i];
         return {
           index: i,

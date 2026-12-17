@@ -1,9 +1,11 @@
+import { Download, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef } from "react";
 import { Chip } from "../../components/Chip";
 import { PitchWave } from "../../components/PitchWave";
 import { VoiceBlob } from "../../components/VoiceBlob";
 import { lessons } from "../../content/lessons";
+import { getTimedNotes } from "../../content/songs";
 import { easeOut } from "../../design/motion";
 import { useApp } from "../../state/AppProvider";
 import { CentsNeedle } from "./CentsNeedle";
@@ -40,6 +42,7 @@ export function Stage() {
   const singing = state.phase === "singing";
   const countingDown = state.phase === "countdown";
   const micOn = pitch.status === "on";
+  const timedNotes = useMemo(() => getTimedNotes(song), [song]);
 
   const activeLesson = useMemo(
     () => (state.lessonId !== null ? lessons.find((l) => l.id === state.lessonId) ?? null : null),
@@ -58,20 +61,21 @@ export function Stage() {
   }, [media.cameraStream, media.cameraOn, cameraAsBackground]);
 
   const progressRatio = duration > 0 ? Math.min(1, Math.max(0, state.elapsed / duration)) : 0;
+  const hasRecordedVideo = media.recordedMime.toLowerCase().includes("video");
 
   return (
     <section
       aria-label="Vocal stage"
       className="relative flex min-h-0 min-w-0 flex-1 flex-col justify-between overflow-hidden rounded-[var(--ss-radius-lg)] border border-[var(--ss-border)] bg-[var(--ss-bg-raised)] p-4 sm:p-6"
     >
-      {/* Background camera stream when stage-camera is enabled */}
+      {/* Background camera stream when stage-camera is enabled (mirrored for selfie view) */}
       {cameraAsBackground && media.cameraOn && (
         <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
           <video
             ref={bgVideoRef}
             muted
             playsInline
-            className="h-full w-full object-cover"
+            className="h-full w-full -scale-x-100 object-cover"
           />
           <div className="absolute inset-0 bg-[var(--ss-bg)]/70" />
         </div>
@@ -84,9 +88,12 @@ export function Stage() {
             <h1 className="ss-display truncate text-[length:var(--ss-text-xl)] font-bold text-[var(--ss-text)]">
               {song.title}
             </h1>
-            {activeLesson && (
-              <Chip tone="coach">{activeLesson.name}</Chip>
+            {song.artist && (
+              <span className="truncate text-[length:var(--ss-text-xs)] text-[var(--ss-text-muted)]">
+                {song.artist}
+              </span>
             )}
+            {activeLesson && <Chip tone="coach">{activeLesson.name}</Chip>}
           </div>
           <span className="ss-mono text-[length:var(--ss-text-xs)] text-[var(--ss-text-faint)]">
             {song.bpm} BPM
@@ -119,6 +126,10 @@ export function Stage() {
             {formatTime(duration)}
           </span>
         </div>
+
+        {song.attribution && (
+          <p className="truncate text-[10px] text-[var(--ss-text-faint)]">{song.attribution}</p>
+        )}
       </div>
 
       {/* 2. Center stage: VoiceBlob + Coach speech bubble + CountIn */}
@@ -184,6 +195,7 @@ export function Stage() {
               micOn={micOn}
               targetFreq={targetFreq}
               frameRef={pitch.frameRef}
+              timedNotes={timedNotes}
               melody={song.melody}
               bpm={song.bpm}
               elapsed={state.elapsed}
@@ -200,6 +212,40 @@ export function Stage() {
 
           <CentsNeedle liveRef={liveFeedbackRef} active={singing && micOn} />
         </div>
+
+        {/* Instant In-Studio Recording Review Bar (appears right after stopping a recording) */}
+        {!media.recording && media.recordedUrl && (
+          <div className="flex flex-wrap items-center gap-2.5 rounded-[var(--ss-radius-md)] border border-[var(--ss-border-strong)] bg-[var(--ss-bg)]/90 px-3 py-2">
+            {hasRecordedVideo ? (
+              <video
+                src={media.recordedUrl}
+                controls
+                playsInline
+                className="h-14 w-24 shrink-0 rounded-[var(--ss-radius-sm)] bg-black object-cover"
+              />
+            ) : (
+              <audio src={media.recordedUrl} controls className="h-8 min-w-[180px] flex-1" />
+            )}
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={media.downloadRecording}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ss-text)] hover:bg-[var(--ss-surface-hover)] cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Save {hasRecordedVideo ? "video" : "audio"}
+              </button>
+              <button
+                type="button"
+                onClick={media.clearRecording}
+                aria-label="Dismiss recording"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-[var(--ss-radius-sm)] text-[var(--ss-text-muted)] hover:bg-[var(--ss-surface)] hover:text-[var(--ss-text)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <Transport />
       </div>

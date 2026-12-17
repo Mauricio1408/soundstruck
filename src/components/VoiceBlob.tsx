@@ -149,10 +149,13 @@ export function VoiceBlob({
       style={shouldReduceMotion ? undefined : { x: leanX, y: leanY, scale: rmsScale }}
       onPointerDown={poke}
       whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
-      animate={shouldReduceMotion ? { opacity: 1 } : { scale: near ? 1.04 : 1 }}
-      transition={shouldReduceMotion ? { duration: 0.15 } : { type: "spring", stiffness: 200, damping: 18 }}
       aria-hidden="true"
     >
+      <motion.div
+        className="relative h-full w-full"
+        animate={shouldReduceMotion ? { opacity: 1 } : { scale: near ? 1.04 : 1 }}
+        transition={shouldReduceMotion ? { duration: 0.15 } : { type: "spring", stiffness: 200, damping: 18 }}
+      >
       <svg width="0" height="0" className="absolute">
         <defs>
           <filter id={gooId}>
@@ -296,6 +299,7 @@ export function VoiceBlob({
           />
         ))}
       </AnimatePresence>
+      </motion.div>
     </motion.div>
   );
 }

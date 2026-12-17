@@ -1,0 +1,226 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — SoundStruck
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Access: Owner-only (read, create, update, delete)
+// Fields (all optional on write, strictly validated when present):
+//   - displayName: string | null (<= 120 chars)
+//   - email: string | null (<= 254 chars, valid email format) - PII
+//   - photoURL: string | null (<= 1024 chars, http/https URL)
+//   - coachId: string | null (<= 40 chars)
+//   - micMode: string ('headphones' | 'speakers')
+//   - createdAt: timestamp | ISO-8601 string (<= 64 chars, immutable once set)
+//   - updatedAt: timestamp | ISO-8601 string (<= 64 chars)
+//
+// Collection: users/{uid}/sessions
+// Document ID: {sessionId} (matches document `id` field)
+// Access: Owner-only (read, create, delete; immutable — updates denied)
+// Fields:
+//   - id: string (required, 1..120 chars, must equal sessionId)
+//   - songId: string (required, 1..160 chars)
+//   - coachId: string (required, 1..40 chars)
+//   - score: number (required, 0 <= score <= 100)
+//   - coverage: number (required, 0 <= coverage <= 1)
+//   - tendencyCents: number (required, -1200 <= tendencyCents <= 1200)
+//   - noteAccuracy: list (required, size <= 2000)
+//   - at: string (required, 1..64 chars, ISO-8601 date string)
+//   - lessonId: number | null (optional, 0..10000 when number)
+//   - createdAt: timestamp (optional)
+//
+// Collection: users/{uid}/progress
+// Document ID: 'lessons' ONLY
+// Access: Owner-only (read, create, update; delete denied)
+// Fields:
+//   - doneIds: list (required, size <= 200)
+//   - updatedAt: timestamp | ISO-8601 string (optional, <= 64 chars when string)
+//
+// Collection: songs
+// Document ID: {songId}
+// Access: Authenticated read-only; all client writes denied
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 1024 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 19 &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function isValidTimestampOrDateString(val) {
+      return (val is timestamp) || isValidDateString(val);
+    }
+
+    function isValidNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function isCreatedAtImmutable() {
+      return !('createdAt' in resource.data) ||
+        ('createdAt' in request.resource.data &&
+          request.resource.data.createdAt == resource.data.createdAt);
+    }
+
+    // ===============================================================
+    // Domain Validators (used on both create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields([
+          'displayName',
+          'email',
+          'photoURL',
+          'coachId',
+          'micMode',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidNullableString(data, 'displayName', 120) &&
+        (!('email' in data) || data.email == null || isValidEmail(data.email)) &&
+        (!('photoURL' in data) || data.photoURL == null || isValidUrl(data.photoURL)) &&
+        isValidNullableString(data, 'coachId', 40) &&
+        (!('micMode' in data) || (data.micMode is string && data.micMode in ['headphones', 'speakers'])) &&
+        (!('createdAt' in data) || isValidTimestampOrDateString(data.createdAt)) &&
+        (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt));
+    }
+
+    function isValidSession(data, sessionId) {
+      return hasOnlyAllowedFields([
+          'id',
+          'songId',
+          'coachId',
+          'score',
+          'coverage',
+          'tendencyCents',
+          'noteAccuracy',
+          'at',
+          'lessonId',
+          'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'id',
+          'songId',
+          'coachId',
+          'score',
+          'coverage',
+          'tendencyCents',
+          'noteAccuracy',
+          'at'
+        ]) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 120 &&
+        data.id == sessionId &&
+        data.songId is string &&
+        data.songId.size() >= 1 &&
+        data.songId.size() <= 160 &&
+        data.coachId is string &&
+        data.coachId.size() >= 1 &&
+        data.coachId.size() <= 40 &&
+        data.score is number &&
+        data.score >= 0 &&
+        data.score <= 100 &&
+        data.coverage is number &&
+        data.coverage >= 0 &&
+        data.coverage <= 1 &&
+        data.tendencyCents is number &&
+        data.tendencyCents >= -1200 &&
+        data.tendencyCents <= 1200 &&
+        isValidList(data.noteAccuracy, 2000) &&
+        isValidDateString(data.at) &&
+        (!('lessonId' in data) || data.lessonId == null || (data.lessonId is number && data.lessonId >= 0 && data.lessonId <= 10000)) &&
+        (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidLessonProgress(data) {
+      return hasOnlyAllowedFields(['doneIds', 'updatedAt']) &&
+        hasRequiredFields(['doneIds']) &&
+        isValidList(data.doneIds, 200) &&
+        (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile & settings (contains PII: email — strictly owner-only)
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUser(request.resource.data);
+      allow update: if isOwner(uid) && isValidUser(request.resource.data) && isCreatedAtImmutable();
+      allow delete: if isOwner(uid);
+
+      // Practice session history (immutable records owned by user)
+      match /sessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidSession(request.resource.data, sessionId);
+        allow update: if false;
+        allow delete: if isOwner(uid);
+      }
+
+      // Lesson completion progress (only the 'lessons' doc is permitted)
+      match /progress/{docId} {
+        allow read: if isOwner(uid) && docId == 'lessons';
+        allow create: if isOwner(uid) && docId == 'lessons' && isValidLessonProgress(request.resource.data);
+        allow update: if isOwner(uid) && docId == 'lessons' && isValidLessonProgress(request.resource.data);
+        allow delete: if false;
+      }
+    }
+
+    // Song catalog (authenticated read-only; managed server-side)
+    match /songs/{songId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

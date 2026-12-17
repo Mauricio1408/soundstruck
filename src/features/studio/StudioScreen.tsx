@@ -1,9 +1,10 @@
-import { CircleHelp, Loader2, Mic, MicOff, X } from "lucide-react";
+import { CircleHelp, Loader2, LogOut, Mic, MicOff, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Chip } from "../../components/Chip";
 import { Logo } from "../../components/Logo";
 import { useApp } from "../../state/AppProvider";
+import { useAuth } from "../../state/AuthProvider";
 import { BottomSheet } from "./BottomSheet";
 import { ShortcutsSheet } from "./ShortcutsSheet";
 import { Stage } from "./Stage";
@@ -26,6 +27,7 @@ function isArrowNavControl(target: EventTarget | null): boolean {
 
 function StudioWorkspace() {
   const { pitch, media, startMic } = useApp();
+  const { user, signOut } = useAuth();
   const {
     state,
     streak,
@@ -215,6 +217,21 @@ function StudioWorkspace() {
           >
             <CircleHelp className="h-4 w-4" />
           </button>
+
+          {user && (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              aria-label="Sign out"
+              title={user.displayName || user.email || "Sign out"}
+              className="inline-flex min-h-[var(--ss-tap)] items-center gap-1.5 rounded-full border border-[var(--ss-border)] bg-[var(--ss-surface)] px-3 py-1.5 text-[length:var(--ss-text-xs)] font-medium text-[var(--ss-text-muted)] hover:bg-[var(--ss-surface-hover)] hover:text-[var(--ss-text)] transition-colors duration-[var(--ss-dur-fast)] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline max-w-[110px] truncate">
+                {user.displayName?.split(" ")[0] || "Sign out"}
+              </span>
+            </button>
+          )}
         </div>
       </header>
 

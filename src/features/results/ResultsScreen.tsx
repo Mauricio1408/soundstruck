@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -22,7 +22,6 @@ import {
   currentStreak,
   getSession,
   lastNDays,
-  loadHistory,
   type SessionRecord,
 } from "../../state/history";
 import { NoteChart } from "./NoteChart";
@@ -42,7 +41,7 @@ export function ResultsScreen() {
   const location = useLocation();
   const navigate = useNavigate();
   const reduceMotion = useReducedMotion();
-  const { media } = useApp();
+  const { media, history, allSongs } = useApp();
 
   const [shareStatus, setShareStatus] = useState<"idle" | "busy" | "done">("idle");
   const [shareError, setShareError] = useState<string | null>(null);
@@ -51,11 +50,10 @@ export function ResultsScreen() {
     (location.state as { session?: SessionRecord; recordedUrl?: string | null } | null) ?? null;
 
   const session =
-    (id ? getSession(id) : undefined) ??
+    (id ? history.find((h) => h.id === id) ?? getSession(id) : undefined) ??
     (routeState?.session && (!id || routeState.session.id === id)
       ? routeState.session
       : undefined);
-  const history = useMemo(() => loadHistory(), [id]);
   const recordedUrl =
     routeState?.recordedUrl && routeState.recordedUrl === media.recordedUrl
       ? routeState.recordedUrl
@@ -86,7 +84,7 @@ export function ResultsScreen() {
     );
   }
 
-  const song = songs.find((s) => s.id === session.songId) ?? songs[0];
+  const song = allSongs.find((s) => s.id === session.songId) ?? songs[0];
   const coach = personas.find((p) => p.id === session.coachId) ?? personas[0];
   const streak = currentStreak(history);
   const days = lastNDays(history, 7);
@@ -249,7 +247,7 @@ export function ResultsScreen() {
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => media.downloadAs(hasVideo ? "video" : "audio")}
+                  onClick={media.downloadRecording}
                 >
                   <Download className="h-4 w-4" />
                   Download {hasVideo ? "video" : "audio"}

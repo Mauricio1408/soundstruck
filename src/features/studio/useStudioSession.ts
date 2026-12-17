@@ -17,16 +17,14 @@ import { createScorer, type Verdict } from "../../audio/scoring";
 import { useWakeWord } from "../../audio/useWakeWord";
 import { figma, lessons, type Lesson } from "../../content/lessons";
 import { personas, speakAs, type Persona } from "../../content/personas";
-import { noteAtTime, noteToFreq, songDuration, songs, type Song } from "../../content/songs";
+import { getTimedNotes, noteAtTime, noteToFreq, songDuration, type Song } from "../../content/songs";
 import { useApp } from "../../state/AppProvider";
-import { bestScore, currentStreak, loadHistory, saveSession, type SessionRecord } from "../../state/history";
+import { bestScore, currentStreak, type SessionRecord } from "../../state/history";
 import {
   createInitialSessionState,
   sessionReducer,
   type SessionState,
 } from "../../state/session";
-
-const DONE_LESSONS_KEY = "soundstruck:lessons:done";
 
 export type RailTab = "songs" | "lessons" | "coach";
 
@@ -56,21 +54,10 @@ function verdictToTint(v: Verdict): string {
   }
 }
 
-function readDoneLessons(): Set<number> {
-  try {
-    const raw = localStorage.getItem(DONE_LESSONS_KEY);
-    if (!raw) return new Set();
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((x): x is number => typeof x === "number"));
-  } catch {
-    return new Set();
-  }
-}
-
 export interface StudioSessionContextValue {
   state: SessionState;
   song: Song;
+  allSongs: Song[];
   songIndex: number;
   duration: number;
   activeNoteIndex: number;
@@ -90,6 +77,8 @@ export interface StudioSessionContextValue {
   shortcutsOpen: boolean;
   metronomeOn: boolean;
   cameraAsBackground: boolean;
+  includeBackingTrack: boolean;
+  lyricOffsetSec: number;
   recSeconds: number;
   wake: ReturnType<typeof useWakeWord>;
   // High-frequency refs (zero React re-renders per frame)
@@ -98,6 +87,7 @@ export interface StudioSessionContextValue {
   blobTintRef: MutableRefObject<string>;
   // Actions
   selectSongById: (songId: string) => void;
+  importAndSelectSong: (song: Song) => void;
   stepSong: (delta: -1 | 1) => void;
   selectLesson: (lesson: Lesson) => void;
   toggleLessonDone: (lessonId: number) => void;
@@ -106,25 +96,40 @@ export interface StudioSessionContextValue {
   seekTo: (seconds: number) => void;
   pickCoach: (persona: Persona) => void;
   toggleRecord: () => void;
+  nudgeLyricOffset: (deltaSec: number) => void;
   setActiveTab: (tab: RailTab) => void;
   setRailCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
   setSheetExpanded: (expanded: boolean | ((prev: boolean) => boolean)) => void;
   setShortcutsOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
   setMetronomeOn: (on: boolean | ((prev: boolean) => boolean)) => void;
   setCameraAsBackground: (on: boolean | ((prev: boolean) => boolean)) => void;
+  setIncludeBackingTrack: (on: boolean | ((prev: boolean) => boolean)) => void;
   bestForSong: (songId: string) => number | null;
 }
 
 const StudioSessionContext = createContext<StudioSessionContextValue | null>(null);
 
 export function StudioSessionProvider({ children }: { children: ReactNode }) {
-  const { coach: appCoach, coachId, setCoachId, pitch, media, startMic } = useApp();
+  const {
+    coach: appCoach,
+    coachId,
+    setCoachId,
+    pitch,
+    media,
+    startMic,
+    history,
+    recordSession,
+    doneLessons,
+    toggleLessonDone,
+    allSongs,
+    addCustomSong,
+  } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const routeState = (location.state as { songId?: string; lessonId?: number } | null) ?? null;
-  const initialSongParam = searchParams.get("song") ?? routeState?.songId ?? songs[0].id;
+  const initialSongParam = searchParams.get("song") ?? routeState?.songId ?? allSongs[0].id;
   const initialLessonParam = routeState?.lessonId ?? null;
 
   const [state, dispatch] = useReducer(
@@ -135,10 +140,10 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
 
   const coach = appCoach ?? personas[0];
   const songIndex = useMemo(
-    () => Math.max(0, songs.findIndex((s) => s.id === state.songId)),
-    [state.songId],
+    () => Math.max(0, allSongs.findIndex((s) => s.id === state.songId)),
+    [allSongs, state.songId],
   );
-  const song = songs[songIndex] ?? songs[0];
+  const song = allSongs[songIndex] ?? allSongs[0];
   const duration = useMemo(() => songDuration(song), [song]);
   const { index: activeNoteIndex, note: activeNote } = useMemo(
     () => noteAtTime(song, state.elapsed),
@@ -149,8 +154,6 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
   const [countValue, setCountValue] = useState<number | null>(null);
   const [coachBubble, setCoachBubble] = useState("Pick a song and press play.");
   const [wordVerdicts, setWordVerdicts] = useState<Record<number, Verdict>>({});
-  const [history, setHistory] = useState<SessionRecord[]>(() => loadHistory());
-  const [doneLessons, setDoneLessons] = useState<Set<number>>(readDoneLessons);
   const [expandedLessonId, setExpandedLessonId] = useState<number | null>(lessons[0]?.id ?? null);
   const [activeTab, setActiveTab] = useState<RailTab>("songs");
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -158,6 +161,8 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [metronomeOn, setMetronomeOn] = useState(true);
   const [cameraAsBackground, setCameraAsBackground] = useState(false);
+  const [includeBackingTrack, setIncludeBackingTrack] = useState(true);
+  const [lyricOffsetSec, setLyricOffsetSec] = useState(0);
   const [recSeconds, setRecSeconds] = useState(0);
 
   const {
@@ -198,6 +203,8 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
   mediaCameraOnRef.current = media.cameraOn;
   const metronomeOnRef = useRef(metronomeOn);
   metronomeOnRef.current = metronomeOn;
+  const includeBackingRef = useRef(includeBackingTrack);
+  includeBackingRef.current = includeBackingTrack;
   const lessonIdRef = useRef(state.lessonId);
   lessonIdRef.current = state.lessonId;
   const coachIdRef = useRef(coachId ?? coach.id);
@@ -257,7 +264,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       setCountValue(null);
       return;
     }
-    const stepMs = Math.round(Math.max(550, Math.min(880, (60 / song.bpm) * 1000)));
+    const stepMs = Math.round(Math.max(550, Math.min(880, (60 / (song.bpm || 110)) * 1000)));
     let current = 3;
     setCountValue(3);
     if (metronomeOnRef.current) playClick(true);
@@ -297,6 +304,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       resetScorer(song);
     }
 
+    const timed = getTimedNotes(song);
     const startWall = performance.now();
     fallbackStartWallRef.current = startWall;
     fallbackStartOffsetRef.current = elapsedRef.current;
@@ -357,8 +365,8 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
 
         // Throttled coach bubble: at most once every 4s
         if (now - lastBubbleAtRef.current >= 4000) {
-          const nextNote = song.melody[pushed.index + 1];
-          const currNote = song.melody[pushed.index];
+          const nextNote = timed[pushed.index + 1];
+          const currNote = timed[pushed.index];
           let nextLine: string | null = null;
 
           if (
@@ -391,7 +399,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "FINISH" });
 
         const result = scorer.result();
-        const saved = saveSession({
+        const saved = recordSession({
           songId: song.id,
           lessonId: lessonIdRef.current ?? undefined,
           coachId: coachIdRef.current,
@@ -400,7 +408,6 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
           tendencyCents: result.tendencyCents,
           noteAccuracy: result.notes.map((n) => n.accuracy),
         });
-        setHistory(loadHistory());
 
         if (result.score >= 80) {
           confetti({
@@ -443,6 +450,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
     getSongTime,
     stopMelody,
     stopRecording,
+    recordSession,
     navigate,
     resetScorer,
   ]);
@@ -468,20 +476,35 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       stopMelody();
       window.speechSynthesis?.cancel();
       elapsedRef.current = 0;
-      const target = songs.find((s) => s.id === songId) ?? songs[0];
+      setLyricOffsetSec(0);
+      const target = allSongs.find((s) => s.id === songId) ?? allSongs[0];
       resetScorer(target);
       dispatch({ type: "SELECT_SONG", songId: target.id });
       setCoachBubble(`"${target.title}" ready. Press play!`);
     },
-    [stopMelody, resetScorer],
+    [allSongs, stopMelody, resetScorer],
+  );
+
+  const importAndSelectSong = useCallback(
+    (newSong: Song) => {
+      stopMelody();
+      window.speechSynthesis?.cancel();
+      elapsedRef.current = 0;
+      setLyricOffsetSec(0);
+      addCustomSong(newSong);
+      resetScorer(newSong);
+      dispatch({ type: "SELECT_SONG", songId: newSong.id });
+      setCoachBubble(`"${newSong.title}" loaded. Press play!`);
+    },
+    [addCustomSong, stopMelody, resetScorer],
   );
 
   const stepSong = useCallback(
     (delta: -1 | 1) => {
-      const nextIdx = (songIndex + delta + songs.length) % songs.length;
-      selectSongById(songs[nextIdx].id);
+      const nextIdx = (songIndex + delta + allSongs.length) % allSongs.length;
+      selectSongById(allSongs[nextIdx].id);
     },
-    [songIndex, selectSongById],
+    [allSongs, songIndex, selectSongById],
   );
 
   const selectLesson = useCallback(
@@ -489,28 +512,14 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       setExpandedLessonId((prev) => (prev === lesson.id ? null : lesson.id));
       stopMelody();
       elapsedRef.current = 0;
-      const target = songs.find((s) => s.id === lesson.song) ?? song;
+      const target = allSongs.find((s) => s.id === lesson.song) ?? song;
       resetScorer(target);
       dispatch({ type: "SELECT_LESSON", lessonId: lesson.id, songId: target.id });
       setCoachBubble(`${lesson.focus}: ${lesson.tips[0]}`);
       speakAs(coach, `Let's practice ${lesson.focus}. ${lesson.tips[0]}`);
     },
-    [coach, stopMelody, resetScorer, song],
+    [allSongs, coach, stopMelody, resetScorer, song],
   );
-
-  const toggleLessonDone = useCallback((lessonId: number) => {
-    setDoneLessons((prev) => {
-      const next = new Set(prev);
-      if (next.has(lessonId)) next.delete(lessonId);
-      else next.add(lessonId);
-      try {
-        localStorage.setItem(DONE_LESSONS_KEY, JSON.stringify([...next]));
-      } catch {
-        /* ignore quota */
-      }
-      return next;
-    });
-  }, []);
 
   const togglePlay = useCallback(() => {
     if (state.phase === "singing" || state.phase === "countdown") {
@@ -583,8 +592,12 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       if (!ok) return;
     }
     recordedThisTakeRef.current = true;
-    startRecording();
+    startRecording({ includeBackingTrack: includeBackingRef.current });
   }, [startRecording, stopRecording, startMic]);
+
+  const nudgeLyricOffset = useCallback((deltaSec: number) => {
+    setLyricOffsetSec((prev) => Number((prev + deltaSec).toFixed(2)));
+  }, []);
 
   const bestForSong = useCallback(
     (songId: string) => bestScore(history, songId),
@@ -595,6 +608,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
     () => ({
       state,
       song,
+      allSongs,
       songIndex,
       duration,
       activeNoteIndex,
@@ -614,12 +628,15 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       shortcutsOpen,
       metronomeOn,
       cameraAsBackground,
+      includeBackingTrack,
+      lyricOffsetSec,
       recSeconds,
       wake,
       elapsedRef,
       liveFeedbackRef,
       blobTintRef,
       selectSongById,
+      importAndSelectSong,
       stepSong,
       selectLesson,
       toggleLessonDone,
@@ -628,17 +645,20 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       seekTo,
       pickCoach,
       toggleRecord,
+      nudgeLyricOffset,
       setActiveTab,
       setRailCollapsed,
       setSheetExpanded,
       setShortcutsOpen,
       setMetronomeOn,
       setCameraAsBackground,
+      setIncludeBackingTrack,
       bestForSong,
     }),
     [
       state,
       song,
+      allSongs,
       songIndex,
       duration,
       activeNoteIndex,
@@ -658,9 +678,12 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       shortcutsOpen,
       metronomeOn,
       cameraAsBackground,
+      includeBackingTrack,
+      lyricOffsetSec,
       recSeconds,
       wake,
       selectSongById,
+      importAndSelectSong,
       stepSong,
       selectLesson,
       toggleLessonDone,
@@ -669,6 +692,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
       seekTo,
       pickCoach,
       toggleRecord,
+      nudgeLyricOffset,
       bestForSong,
     ],
   );

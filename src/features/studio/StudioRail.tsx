@@ -18,6 +18,8 @@ import { lessons } from "../../content/lessons";
 import { personas } from "../../content/personas";
 import { songDuration, songs } from "../../content/songs";
 import { useApp, type MicMode } from "../../state/AppProvider";
+import { useMediaDevices } from "../../audio/useDevices";
+import { SongImportPanel } from "./SongImportPanel";
 import { useStudioSession, type RailTab } from "./useStudioSession";
 
 const TABS: { id: RailTab; label: string; Icon: typeof Music2 }[] = [
@@ -36,15 +38,18 @@ export interface StudioRailTabsProps {
 }
 
 export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
-  const { micMode, setMicMode, pitch, media, startMic } = useApp();
+  const { micMode, setMicMode, micDeviceId, setMicDeviceId, pitch, media, startMic } = useApp();
+  const { mics, cameras, refresh: refreshDevices } = useMediaDevices();
   const {
     state,
+    allSongs,
     coach,
     doneLessons,
     expandedLessonId,
     activeTab,
     metronomeOn,
     cameraAsBackground,
+    includeBackingTrack,
     wake,
     selectSongById,
     selectLesson,
@@ -53,6 +58,7 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
     setActiveTab,
     setMetronomeOn,
     setCameraAsBackground,
+    setIncludeBackingTrack,
     bestForSong,
   } = useStudioSession();
 
@@ -78,9 +84,13 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
     }
   };
 
-  const toggleCamera = () => {
-    if (media.cameraOn) media.stopCamera();
-    else media.startCamera();
+  const toggleCamera = async () => {
+    if (media.cameraOn) {
+      media.stopCamera();
+    } else {
+      await media.startCamera(media.cameraDeviceId || undefined);
+      void refreshDevices();
+    }
   };
 
   return (
@@ -134,7 +144,7 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
               aria-label="Songs"
               className="flex flex-col gap-1.5"
             >
-              {songs.map((s) => {
+              {allSongs.map((s) => {
                 const checked = s.id === state.songId;
                 const best = bestForSong(s.id);
                 return (
@@ -159,7 +169,8 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
                         {s.title}
                       </div>
                       <div className="ss-mono mt-0.5 text-[11px] text-[var(--ss-text-faint)]">
-                        {s.bpm} BPM · {formatDuration(songDuration(s))}
+                        {s.source && s.source !== "builtin" ? `${s.source.toUpperCase()} · ` : `${s.bpm} BPM · `}
+                        {formatDuration(songDuration(s))}
                       </div>
                     </div>
                     {best !== null ? (
@@ -177,6 +188,7 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
                 );
               })}
             </div>
+            <SongImportPanel />
           </div>
         )}
 
@@ -426,9 +438,53 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
                     ref={media.setVideoEl}
                     muted
                     playsInline
-                    className="h-full w-full object-cover"
+                    className="h-full w-full -scale-x-100 object-cover"
                   />
                 </div>
+              )}
+
+              {mics.length > 1 && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-[var(--ss-text-faint)]">Microphone</span>
+                  <select
+                    value={micDeviceId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setMicDeviceId(nextId);
+                      if (pitch.status === "on") void startMic(undefined, nextId);
+                    }}
+                    className="min-h-[38px] rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 text-[length:var(--ss-text-xs)] text-[var(--ss-text)]"
+                  >
+                    <option value="">System default mic</option>
+                    {mics.map((m) => (
+                      <option key={m.deviceId} value={m.deviceId}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {cameras.length > 1 && (
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] text-[var(--ss-text-faint)]">Camera device</span>
+                  <select
+                    value={media.cameraDeviceId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      media.setCameraDeviceId(nextId);
+                      if (media.cameraOn) void media.startCamera(nextId);
+                    }}
+                    className="min-h-[38px] rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 text-[length:var(--ss-text-xs)] text-[var(--ss-text)]"
+                  >
+                    <option value="">System default camera</option>
+                    {cameras.map((c) => (
+                      <option key={c.deviceId} value={c.deviceId}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
 
               <button
@@ -472,6 +528,21 @@ export function StudioRailTabs({ onTabActivated }: StudioRailTabsProps) {
               {wake.error && (
                 <p className="px-1 text-[11px] text-[var(--ss-miss)]">{wake.error}</p>
               )}
+
+              <button
+                type="button"
+                onClick={() => setIncludeBackingTrack((b) => !b)}
+                aria-pressed={includeBackingTrack}
+                className="flex min-h-[var(--ss-tap)] items-center justify-between gap-3 rounded-[var(--ss-radius-md)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-3.5 py-2 text-left hover:bg-[var(--ss-surface-hover)] transition-colors duration-[var(--ss-dur-fast)] cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 text-[length:var(--ss-text-sm)] text-[var(--ss-text)]">
+                  <Music2 className="h-4 w-4 text-[var(--ss-text-muted)]" />
+                  Record backing music
+                </span>
+                <Chip tone={includeBackingTrack ? "hit" : "neutral"}>
+                  {includeBackingTrack ? "On" : "Vocals only"}
+                </Chip>
+              </button>
 
               <button
                 type="button"

@@ -1,10 +1,11 @@
 import { useEffect, useRef } from "react";
 import { foldedCents, HIT_CENTS, MIN_CLARITY } from "../audio/scoring";
 import { figma } from "../content/lessons";
-import { noteToFreq, type MelodyNote } from "../content/songs";
+import { noteToFreq, type MelodyNote, type TimedNote } from "../content/songs";
 
 const F_MIN = 110; // ~A2
 const F_MAX = 660; // ~E5
+const HIST_WINDOW_MS = 2700;
 
 function freqToNorm(f: number) {
   const v = (Math.log2(f) - Math.log2(F_MIN)) / (Math.log2(F_MAX) - Math.log2(F_MIN));
@@ -26,6 +27,7 @@ export interface PitchWaveProps {
   /** Optional getter alternative for reading pitch in Hz. */
   getPitch?: () => number;
   melody?: MelodyNote[];
+  timedNotes?: TimedNote[];
   bpm?: number;
   elapsed?: number;
   /** Optional ref for 60fps elapsed time without React state ticks per frame. */
@@ -41,13 +43,14 @@ export function PitchWave({
   getPitch,
   onNoteChange,
   melody,
+  timedNotes,
   bpm = 120,
   elapsed = 0,
   elapsedRef,
 }: PitchWaveProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number>(0);
-  const histRef = useRef<number[]>([]);
+  const histRef = useRef<{ t: number; norm: number }[]>([]);
   const tRef = useRef(0);
   const onNoteRef = useRef(false);
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -60,6 +63,7 @@ export function PitchWave({
     getPitch,
     onNoteChange,
     melody,
+    timedNotes,
     bpm,
     elapsed,
     elapsedRef,
@@ -72,6 +76,7 @@ export function PitchWave({
     getPitch,
     onNoteChange,
     melody,
+    timedNotes,
     bpm,
     elapsed,
     elapsedRef,
@@ -101,8 +106,6 @@ export function PitchWave({
     });
     ro.observe(canvas);
 
-    const MAX = 160;
-
     const readHz = (): number => {
       const { frameRef: fRef, getPitch: getter } = propsRef.current;
       if (fRef) {
@@ -112,13 +115,14 @@ export function PitchWave({
       return getter ? getter() : 0;
     };
 
-    const render = () => {
+    const render = (nowMs: number) => {
       const {
         playing: isPlaying,
         micOn: isMicOn,
         targetFreq: tFreq,
         onNoteChange: handleNote,
         melody: notes,
+        timedNotes: tNotes,
         bpm: songBpm,
         elapsed: propElapsed,
         elapsedRef: eRef,
@@ -133,63 +137,75 @@ export function PitchWave({
       const nowElapsed = eRef ? eRef.current : propElapsed;
 
       ctx.clearRect(0, 0, w, h);
-      tRef.current += 0.05;
+      tRef.current = nowMs / 1000;
 
-      const secPerBeat = 60 / songBpm;
       const WINDOW = 6;
       const PAD_TOP = 8;
       const PAD_BOT = 8;
       const drawH = Math.max(1, h - PAD_TOP - PAD_BOT);
 
+      // Build draw list from timedNotes if provided, else legacy melody+bpm
+      const drawNotes: { startSec: number; endSec: number; note: string; lyric?: string }[] =
+        tNotes && tNotes.length > 0
+          ? tNotes
+          : (() => {
+              if (!notes || notes.length === 0) return [];
+              const spb = 60 / songBpm;
+              let acc = 0;
+              return notes.map((n) => {
+                const startSec = acc;
+                const endSec = acc + n.beats * spb;
+                acc = endSec;
+                return { startSec, endSec, note: n.note, lyric: n.lyric };
+              });
+            })();
+
       // --- Scrolling piano-roll melody blocks ---
-      if (notes && notes.length > 0) {
-        let noteStart = 0;
+      if (drawNotes.length > 0) {
         const viewStart = nowElapsed - 1;
         const viewEnd = nowElapsed + WINDOW;
 
-        for (let i = 0; i < notes.length; i++) {
-          const n = notes[i];
-          const dur = n.beats * secPerBeat;
-          const noteEnd = noteStart + dur;
+        for (let i = 0; i < drawNotes.length; i++) {
+          const n = drawNotes[i];
+          if (n.endSec <= viewStart) continue;
+          if (n.startSec >= viewEnd) break;
 
-          if (noteEnd > viewStart && noteStart < viewEnd) {
-            const freq = noteToFreq(n.note);
-            const normY = freqToNorm(freq);
-            const y = PAD_TOP + normY * drawH;
+          const freq = noteToFreq(n.note);
+          if (freq <= 0) continue;
+          const normY = freqToNorm(freq);
+          const y = PAD_TOP + normY * drawH;
 
-            const x1 = ((noteStart - viewStart) / (viewEnd - viewStart)) * w;
-            const x2 = ((noteEnd - viewStart) / (viewEnd - viewStart)) * w;
-            const blockW = Math.max(3, x2 - x1 - 2);
+          const x1 = ((n.startSec - viewStart) / (viewEnd - viewStart)) * w;
+          const x2 = ((n.endSec - viewStart) / (viewEnd - viewStart)) * w;
+          const blockW = Math.max(3, x2 - x1 - 2);
 
-            let state: "past" | "current" | "upcoming" = "upcoming";
-            if (noteEnd <= nowElapsed) state = "past";
-            else if (noteStart <= nowElapsed && noteEnd > nowElapsed) state = "current";
+          let state: "past" | "current" | "upcoming" = "upcoming";
+          if (n.endSec <= nowElapsed) state = "past";
+          else if (n.startSec <= nowElapsed && n.endSec > nowElapsed) state = "current";
 
-            const blockH = 14;
-            const radius = Math.min(4, blockW / 2);
-            ctx.fillStyle = noteColor(state, state === "current" ? 0.52 : 0.32);
+          const blockH = 14;
+          const radius = Math.min(4, blockW / 2);
+          ctx.fillStyle = noteColor(state, state === "current" ? 0.52 : 0.32);
+          ctx.beginPath();
+          ctx.roundRect(x1 + 1, y - blockH / 2, blockW, blockH, radius);
+          ctx.fill();
+
+          if (state === "current") {
+            ctx.strokeStyle = figma.blue;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.roundRect(x1 + 1, y - blockH / 2, blockW, blockH, radius);
-            ctx.fill();
-
-            if (state === "current") {
-              ctx.strokeStyle = figma.blue;
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.roundRect(x1 + 1, y - blockH / 2, blockW, blockH, radius);
-              ctx.stroke();
-            }
-
-            if (blockW > 28) {
-              ctx.fillStyle = state === "current" ? "#f5f5f7" : "rgba(245,245,247,0.45)";
-              ctx.font = "500 10px Inter, system-ui, sans-serif";
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              const label = n.lyric?.trim() || n.note;
-              ctx.fillText(label, x1 + 6, y + 0.5);
-            }
+            ctx.stroke();
           }
-          noteStart = noteEnd;
+
+          if (blockW > 28) {
+            ctx.fillStyle = state === "current" ? "#f5f5f7" : "rgba(245,245,247,0.45)";
+            ctx.font = "500 10px Inter, system-ui, sans-serif";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            const label = n.lyric?.trim() || n.note;
+            ctx.fillText(label, x1 + 6, y + 0.5);
+          }
         }
 
         // Playhead line (1s from left edge)
@@ -219,7 +235,7 @@ export function PitchWave({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // --- Sample live pitch ---
+      // --- Sample live pitch (time-based window for consistent speed on 60Hz & 120Hz displays) ---
       let sample = -1;
       let rawHz = 0;
       if (isMicOn) {
@@ -232,11 +248,14 @@ export function PitchWave({
           sample = freqToNorm(displayHz);
         }
       } else if (isPlaying) {
-        sample = targetNorm + Math.sin(tRef.current * 3) * 0.035;
+        sample = targetNorm + Math.sin(tRef.current * 4.5) * 0.035;
       }
 
-      histRef.current.push(sample);
-      if (histRef.current.length > MAX) histRef.current.shift();
+      histRef.current.push({ t: nowMs, norm: sample });
+      const cutoff = nowMs - HIST_WINDOW_MS;
+      while (histRef.current.length > 0 && histRef.current[0].t < cutoff) {
+        histRef.current.shift();
+      }
 
       let onNote = false;
       if (isMicOn && isPlaying && rawHz > 0 && tFreq > 0) {
@@ -259,13 +278,13 @@ export function PitchWave({
       ctx.beginPath();
       let started = false;
       for (let i = 0; i < histRef.current.length; i++) {
-        const s = histRef.current[i];
-        const x = (i / (MAX - 1)) * w;
-        if (s < 0) {
+        const pt = histRef.current[i];
+        const x = Math.max(0, Math.min(w, ((pt.t - cutoff) / HIST_WINDOW_MS) * w));
+        if (pt.norm < 0) {
           started = false;
           continue;
         }
-        const y = PAD_TOP + s * drawH;
+        const y = PAD_TOP + pt.norm * drawH;
         if (!started) {
           ctx.moveTo(x, y);
           started = true;
