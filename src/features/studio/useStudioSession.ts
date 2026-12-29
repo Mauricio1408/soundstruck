@@ -111,6 +111,7 @@ const StudioSessionContext = createContext<StudioSessionContextValue | null>(nul
 
 export function StudioSessionProvider({ children }: { children: ReactNode }) {
   const {
+    owner,
     coach: appCoach,
     coachId,
     setCoachId,
@@ -421,7 +422,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
 
         const goResults = (recordedUrl: string | null) => {
           if (!mountedRef.current) return;
-          navigate(`/results/${saved.id}`, { state: { session: saved, recordedUrl } });
+          navigate(`/results/${saved.id}`, { state: { session: saved, owner, recordedUrl } });
         };
 
         if (mediaRecordingRef.current) {
@@ -451,6 +452,7 @@ export function StudioSessionProvider({ children }: { children: ReactNode }) {
     stopMelody,
     stopRecording,
     recordSession,
+    owner,
     navigate,
     resetScorer,
   ]);

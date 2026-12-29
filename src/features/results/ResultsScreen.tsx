@@ -20,10 +20,10 @@ import { useApp } from "../../state/AppProvider";
 import {
   bestScore,
   currentStreak,
-  getSession,
   lastNDays,
   type SessionRecord,
 } from "../../state/history";
+import type { Owner } from "../../state/localData";
 import { NoteChart } from "./NoteChart";
 import { ScoreRing, scoreHeadline } from "./ScoreRing";
 import { shareScoreCard } from "./shareCard";
@@ -41,16 +41,21 @@ export function ResultsScreen() {
   const location = useLocation();
   const navigate = useNavigate();
   const reduceMotion = useReducedMotion();
-  const { media, history, allSongs } = useApp();
+  const { owner, media, history, allSongs } = useApp();
 
   const [shareStatus, setShareStatus] = useState<"idle" | "busy" | "done">("idle");
   const [shareError, setShareError] = useState<string | null>(null);
 
-  const routeState =
-    (location.state as { session?: SessionRecord; recordedUrl?: string | null } | null) ?? null;
+  // The browser keeps this across a change of account, so only its owner may see it.
+  const pageState = location.state as {
+    session?: SessionRecord;
+    owner?: Owner;
+    recordedUrl?: string | null;
+  } | null;
+  const routeState = pageState?.owner === owner ? pageState : null;
 
   const session =
-    (id ? history.find((h) => h.id === id) ?? getSession(id) : undefined) ??
+    (id ? history.find((h) => h.id === id) : undefined) ??
     (routeState?.session && (!id || routeState.session.id === id)
       ? routeState.session
       : undefined);

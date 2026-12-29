@@ -1,8 +1,4 @@
-// Session history and streaks, kept in localStorage. Every read is defensive:
-// corrupt or old-format data falls back to an empty history instead of crashing the app.
-
-export const HISTORY_KEY = "soundstruck:history:v1";
-const MAX_SESSIONS = 100;
+// Practice sessions, and the streaks and bests worked out from them. Storage is in localData.ts.
 
 export interface SessionRecord {
   id: string;
@@ -18,17 +14,7 @@ export interface SessionRecord {
   at: string;
 }
 
-type Store = Pick<Storage, "getItem" | "setItem">;
-
-function storage(): Store | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null; // Safari private mode, sandboxed iframes
-  }
-}
-
-function isRecord(x: unknown): x is SessionRecord {
+export function isRecord(x: unknown): x is SessionRecord {
   if (!x || typeof x !== "object") return false;
   const r = x as Record<string, unknown>;
   return (
@@ -40,40 +26,17 @@ function isRecord(x: unknown): x is SessionRecord {
   );
 }
 
-export function loadHistory(store: Store | null = storage()): SessionRecord[] {
-  if (!store) return [];
-  try {
-    const raw = store.getItem(HISTORY_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isRecord) : [];
-  } catch {
-    return [];
-  }
-}
+export const newestFirst = (a: SessionRecord, b: SessionRecord) => (a.at < b.at ? 1 : -1);
 
-export function saveSession(
+/** Adds the id and time to a finished take. */
+export function newSession(
   rec: Omit<SessionRecord, "id" | "at"> & Partial<Pick<SessionRecord, "id" | "at">>,
-  store: Store | null = storage(),
 ): SessionRecord {
-  const full: SessionRecord = {
+  return {
     ...rec,
     id: rec.id ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`),
     at: rec.at ?? new Date().toISOString(),
   };
-  if (store) {
-    const next = [full, ...loadHistory(store)].slice(0, MAX_SESSIONS);
-    try {
-      store.setItem(HISTORY_KEY, JSON.stringify(next));
-    } catch {
-      /* quota exceeded: keep the in-memory record anyway */
-    }
-  }
-  return full;
-}
-
-export function getSession(id: string, store: Store | null = storage()): SessionRecord | undefined {
-  return loadHistory(store).find((s) => s.id === id);
 }
 
 /** Local calendar day key, e.g. "2026-12-07". */

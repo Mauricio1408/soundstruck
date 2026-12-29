@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -12,23 +13,23 @@ import { useMedia } from "../audio/useMedia";
 import { loadVoices, personas, type Persona } from "../content/personas";
 import { songs as builtinSongs, type Song } from "../content/songs";
 import { useAuth } from "./AuthProvider";
-import { loadHistory, saveSession, type SessionRecord } from "./history";
+import { newestFirst, newSession, type SessionRecord } from "./history";
+import { claimGuestData, readLocal, updateLocal, type MicMode, type Owner } from "./localData";
 import {
   fetchDoneLessons,
   fetchUserProfile,
-  mergeLocalSessionsToCloud,
-  saveDoneLessons,
-  saveUserSession,
-  upsertUserProfile,
+  fetchUserSessions,
+  uploadLesson,
+  uploadSession,
+  uploadSetting,
+  uploadUnsaved,
 } from "./userRepository";
 
-export const COACH_STORAGE_KEY = "soundstruck:coach";
-export const MIC_MODE_STORAGE_KEY = "soundstruck:micMode";
-export const DONE_LESSONS_KEY = "soundstruck:lessons:done";
-
-export type MicMode = "headphones" | "speakers";
+export type { MicMode };
 
 export interface AppContextValue {
+  /** Whose data this is: an account's uid, or null for a guest. */
+  owner: Owner;
   coachId: string | null;
   coach: Persona | null;
   setCoachId: (id: string | null) => void;
@@ -51,45 +52,33 @@ export interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function readStoredCoach(): string | null {
-  try {
-    const raw = localStorage.getItem(COACH_STORAGE_KEY);
-    if (raw && personas.some((p) => p.id === raw)) return raw;
-    return null;
-  } catch {
-    return null;
-  }
+const knownCoach = (id: string | null | undefined) =>
+  id && personas.some((p) => p.id === id) ? id : null;
+
+/** Newest first; the same session from the cloud and this browser counts once. */
+function mergeSessions(...lists: SessionRecord[][]): SessionRecord[] {
+  const byId = new Map(lists.flat().map((s) => [s.id, s]));
+  return [...byId.values()].sort(newestFirst).slice(0, 100);
 }
 
-function readStoredMicMode(): MicMode {
-  try {
-    const raw = localStorage.getItem(MIC_MODE_STORAGE_KEY);
-    return raw === "speakers" ? "speakers" : "headphones";
-  } catch {
-    return "headphones";
-  }
+function loadFor(owner: Owner) {
+  if (owner !== null) claimGuestData(owner);
+  return readLocal(owner);
 }
 
-function readStoredDoneLessons(): Set<number> {
-  try {
-    const raw = localStorage.getItem(DONE_LESSONS_KEY);
-    if (!raw) return new Set();
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(parsed.filter((x): x is number => typeof x === "number"));
-  } catch {
-    return new Set();
-  }
-}
-
-function AppProviderInner({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
-  const [coachId, setCoachIdState] = useState<string | null>(readStoredCoach);
-  const [micMode, setMicModeState] = useState<MicMode>(readStoredMicMode);
+/** Holds one person's data. AppProvider remounts it when the person changes, so nothing carries over. */
+function AppProviderInner({ owner, children }: { owner: Owner; children: ReactNode }) {
+  const [initial] = useState(() => loadFor(owner));
+  const [coachId, setCoachIdState] = useState<string | null>(() => knownCoach(initial.coachId));
+  const [micMode, setMicModeState] = useState<MicMode>(initial.micMode ?? "headphones");
   const [micDeviceId, setMicDeviceId] = useState<string>("");
-  const [history, setHistory] = useState<SessionRecord[]>(() => loadHistory());
-  const [doneLessons, setDoneLessons] = useState<Set<number>>(readStoredDoneLessons);
+  const [history, setHistory] = useState<SessionRecord[]>(() => mergeSessions(initial.sessions));
+  const [doneLessons, setDoneLessons] = useState<Set<number>>(() => new Set(initial.lessons));
   const [customSongs, setCustomSongs] = useState<Song[]>([]);
+  // Changes made since opening. They win over a cloud copy that was read before them.
+  const changed = useRef<{ coachId?: string | null; micMode?: MicMode; lessons: Record<string, boolean> }>({
+    lessons: {},
+  });
 
   const pitch = usePitch();
   const media = useMedia(pitch.stream);
@@ -98,87 +87,79 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     loadVoices();
   }, []);
 
-  // Hydrate & merge user data from Firestore when signed in
+  // Load the account, keep changes it hasn't received yet on top, then send those.
   useEffect(() => {
-    if (!user) return;
+    if (owner === null) return;
     let cancelled = false;
-    const uid = user.uid;
 
     void (async () => {
       try {
-        const [profile, mergedSessions, cloudLessons] = await Promise.all([
-          fetchUserProfile(uid),
-          mergeLocalSessionsToCloud(uid),
-          fetchDoneLessons(uid),
+        const [profile, cloudSessions, cloudLessons] = await Promise.all([
+          fetchUserProfile(owner),
+          fetchUserSessions(owner),
+          fetchDoneLessons(owner),
         ]);
         if (cancelled) return;
-        if (profile?.coachId && personas.some((p) => p.id === profile.coachId)) {
-          setCoachIdState(profile.coachId);
-          try {
-            localStorage.setItem(COACH_STORAGE_KEY, profile.coachId);
-          } catch {
-            /* ignore */
-          }
+        const local = readLocal(owner);
+        const now = changed.current;
+        const saved = <T,>(isUnsaved: boolean, mine: T, theirs: T | null | undefined) =>
+          isUnsaved ? mine : (theirs ?? mine);
+        const coach =
+          now.coachId !== undefined
+            ? now.coachId
+            : saved(local.unsaved.coachId, local.coachId, profile?.coachId);
+        const mic = now.micMode ?? saved(local.unsaved.micMode, local.micMode, profile?.micMode);
+        const lessons = new Set(cloudLessons);
+        for (const [id, done] of Object.entries({ ...local.unsaved.lessons, ...now.lessons })) {
+          if (done) lessons.add(Number(id));
+          else lessons.delete(Number(id));
         }
-        if (profile?.micMode) {
-          setMicModeState(profile.micMode);
-          try {
-            localStorage.setItem(MIC_MODE_STORAGE_KEY, profile.micMode);
-          } catch {
-            /* ignore */
-          }
-        }
-        setHistory(mergedSessions);
-        if (cloudLessons.length > 0) {
-          setDoneLessons((prev) => {
-            const next = new Set([...prev, ...cloudLessons]);
-            try {
-              localStorage.setItem(DONE_LESSONS_KEY, JSON.stringify([...next]));
-            } catch {
-              /* ignore */
-            }
-            return next;
-          });
-        }
+        updateLocal(owner, (d) => {
+          d.coachId = coach;
+          d.micMode = mic;
+          d.lessons = [...lessons];
+          // A coach picked as a guest, for an account that has none yet.
+          if (coach && !profile?.coachId) d.unsaved.coachId = true;
+        });
+        setCoachIdState(knownCoach(coach));
+        if (mic) setMicModeState(mic);
+        setHistory((prev) => mergeSessions(cloudSessions, prev));
+        setDoneLessons(lessons);
       } catch {
         /* offline or rules pending: keep local state */
       }
+      if (!cancelled) await uploadUnsaved(owner);
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [owner]);
 
   const setCoachId = useCallback(
     (id: string | null) => {
       setCoachIdState(id);
-      try {
-        if (id) localStorage.setItem(COACH_STORAGE_KEY, id);
-        else localStorage.removeItem(COACH_STORAGE_KEY);
-      } catch {
-        /* storage unavailable */
-      }
-      if (user) {
-        void upsertUserProfile(user.uid, { coachId: id }).catch(() => {});
-      }
+      changed.current.coachId = id;
+      updateLocal(owner, (d) => {
+        d.coachId = id;
+        d.unsaved.coachId = owner !== null;
+      });
+      if (owner !== null) void uploadSetting(owner, "coachId", id).catch(() => {});
     },
-    [user],
+    [owner],
   );
 
   const setMicMode = useCallback(
     (mode: MicMode) => {
       setMicModeState(mode);
-      try {
-        localStorage.setItem(MIC_MODE_STORAGE_KEY, mode);
-      } catch {
-        /* storage unavailable */
-      }
-      if (user) {
-        void upsertUserProfile(user.uid, { micMode: mode }).catch(() => {});
-      }
+      changed.current.micMode = mode;
+      updateLocal(owner, (d) => {
+        d.micMode = mode;
+        d.unsaved.micMode = owner !== null;
+      });
+      if (owner !== null) void uploadSetting(owner, "micMode", mode).catch(() => {});
     },
-    [user],
+    [owner],
   );
 
   const startPitch = pitch.start;
@@ -196,35 +177,36 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
   const recordSession = useCallback(
     (rec: Omit<SessionRecord, "id" | "at"> & Partial<Pick<SessionRecord, "id" | "at">>) => {
-      const saved = saveSession(rec);
-      setHistory((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)].slice(0, 100));
-      if (user) {
-        void saveUserSession(user.uid, saved).catch(() => {});
-      }
+      const saved = newSession(rec);
+      updateLocal(owner, (d) => {
+        d.sessions = [saved, ...d.sessions.filter((s) => s.id !== saved.id)];
+        if (owner !== null) d.unsaved.sessions.push(saved.id);
+      });
+      setHistory((prev) => mergeSessions(prev, [saved]));
+      if (owner !== null) void uploadSession(owner, saved).catch(() => {});
       return saved;
     },
-    [user],
+    [owner],
   );
 
   const toggleLessonDone = useCallback(
     (lessonId: number) => {
-      setDoneLessons((prev) => {
-        const next = new Set(prev);
-        if (next.has(lessonId)) next.delete(lessonId);
-        else next.add(lessonId);
-        const arr = [...next];
-        try {
-          localStorage.setItem(DONE_LESSONS_KEY, JSON.stringify(arr));
-        } catch {
-          /* ignore quota */
-        }
-        if (user) {
-          void saveDoneLessons(user.uid, arr).catch(() => {});
-        }
+      const done = !doneLessons.has(lessonId);
+      const change = (ids: Iterable<number>) => {
+        const next = new Set(ids);
+        if (done) next.add(lessonId);
+        else next.delete(lessonId);
         return next;
+      };
+      setDoneLessons(change);
+      changed.current.lessons[lessonId] = done;
+      updateLocal(owner, (d) => {
+        d.lessons = [...change(d.lessons)];
+        if (owner !== null) d.unsaved.lessons[lessonId] = done;
       });
+      if (owner !== null) void uploadLesson(owner, lessonId, done).catch(() => {});
     },
-    [user],
+    [doneLessons, owner],
   );
 
   const addCustomSong = useCallback((song: Song) => {
@@ -240,6 +222,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppContextValue>(
     () => ({
+      owner,
       coachId,
       coach,
       setCoachId,
@@ -258,6 +241,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       addCustomSong,
     }),
     [
+      owner,
       coachId,
       coach,
       setCoachId,
@@ -281,8 +265,14 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const existing = useContext(AppContext);
+  const { user } = useAuth();
+  const owner: Owner = user?.uid ?? null;
   if (existing) return <>{children}</>;
-  return <AppProviderInner>{children}</AppProviderInner>;
+  return (
+    <AppProviderInner key={owner ?? ""} owner={owner}>
+      {children}
+    </AppProviderInner>
+  );
 }
 
 export function useApp(): AppContextValue {

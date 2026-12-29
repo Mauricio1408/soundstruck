@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -8,10 +10,10 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  writeBatch,
 } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { loadHistory, type SessionRecord } from "./history";
+import type { SessionRecord } from "./history";
+import { readLocal, updateLocal, type LocalData } from "./localData";
 
 export interface UserProfileDoc {
   displayName: string | null;
@@ -123,41 +125,64 @@ export async function fetchDoneLessons(uid: string): Promise<number[]> {
   return Array.isArray(ids) ? ids.filter((x: unknown): x is number => typeof x === "number") : [];
 }
 
-export async function saveDoneLessons(uid: string, doneIds: number[]): Promise<void> {
+/** Ticks or unticks one lesson, leaving the others in the account as they are. */
+export async function saveLesson(uid: string, lessonId: number, done: boolean): Promise<void> {
   if (!db) return;
   await setDoc(
     doc(db, "users", uid, "progress", "lessons"),
-    { doneIds: doneIds.slice(0, 200), updatedAt: serverTimestamp() },
+    {
+      doneIds: done ? arrayUnion(lessonId) : arrayRemove(lessonId),
+      updatedAt: serverTimestamp(),
+    },
     { merge: true },
   );
 }
 
-/** Merge any pre-existing localStorage sessions into Firestore on sign-in. */
-export async function mergeLocalSessionsToCloud(uid: string): Promise<SessionRecord[]> {
-  const local = loadHistory();
-  if (!db) return local;
-  const cloud = await fetchUserSessions(uid);
-  const cloudIds = new Set(cloud.map((s) => s.id));
-  const missing = local.filter((s) => !cloudIds.has(s.id)).slice(0, 25);
-  if (missing.length > 0) {
-    const batch = writeBatch(db);
-    for (const rec of missing) {
-      const payload: Record<string, unknown> = {
-        id: rec.id,
-        songId: rec.songId.slice(0, 160),
-        coachId: rec.coachId.slice(0, 40),
-        score: Math.max(0, Math.min(100, rec.score)),
-        coverage: Math.max(0, Math.min(1, rec.coverage)),
-        tendencyCents: Math.max(-1200, Math.min(1200, rec.tendencyCents)),
-        noteAccuracy: rec.noteAccuracy.slice(0, 2000),
-        at: rec.at,
-        createdAt: serverTimestamp(),
-      };
-      if (typeof rec.lessonId === "number") payload.lessonId = rec.lessonId;
-      batch.set(doc(db, "users", uid, "sessions", rec.id), payload);
-    }
-    await batch.commit();
+// Each upload clears its own "unsaved" mark only once the cloud has confirmed it.
+
+export async function uploadSession(uid: string, rec: SessionRecord): Promise<void> {
+  if (!db) return;
+  try {
+    await saveUserSession(uid, rec);
+  } catch (e) {
+    // Saved sessions can't be overwritten, so a refusal can mean it already arrived.
+    if (!(await getDoc(doc(db, "users", uid, "sessions", rec.id))).exists()) throw e;
   }
-  const merged = [...cloud, ...missing].sort((a, b) => (a.at < b.at ? 1 : -1));
-  return merged.slice(0, 100);
+  updateLocal(uid, (d) => {
+    d.unsaved.sessions = d.unsaved.sessions.filter((id) => id !== rec.id);
+  });
+}
+
+export async function uploadLesson(uid: string, lessonId: number, done: boolean): Promise<void> {
+  if (!db) return;
+  await saveLesson(uid, lessonId, done);
+  updateLocal(uid, (d) => {
+    if (d.unsaved.lessons[lessonId] === done) delete d.unsaved.lessons[lessonId];
+  });
+}
+
+export async function uploadSetting<K extends "coachId" | "micMode">(
+  uid: string,
+  name: K,
+  value: LocalData[K],
+): Promise<void> {
+  if (!db) return;
+  await upsertUserProfile(uid, { [name]: value });
+  updateLocal(uid, (d) => {
+    if (d[name] === value) d.unsaved[name] = false;
+  });
+}
+
+/** Sends everything still waiting on this browser. Whatever fails keeps waiting. */
+export async function uploadUnsaved(uid: string): Promise<void> {
+  const { sessions, coachId, micMode, unsaved } = readLocal(uid);
+  const waiting = new Set(unsaved.sessions);
+  await Promise.allSettled([
+    ...sessions.filter((s) => waiting.has(s.id)).map((s) => uploadSession(uid, s)),
+    ...Object.entries(unsaved.lessons).map(([id, done]) => uploadLesson(uid, Number(id), done)),
+    (async () => {
+      if (unsaved.coachId) await uploadSetting(uid, "coachId", coachId);
+      if (unsaved.micMode) await uploadSetting(uid, "micMode", micMode);
+    })(),
+  ]);
 }
