@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { Chip } from "../../components/Chip";
 import { Logo } from "../../components/Logo";
+import { SyncNotice } from "../../components/SyncNotice";
 import { useApp } from "../../state/AppProvider";
 import { useAuth } from "../../state/AuthProvider";
 import { BottomSheet } from "./BottomSheet";
@@ -164,7 +165,7 @@ function StudioWorkspace() {
             aria-label="SoundStruck home"
             className="inline-flex min-h-[var(--ss-tap)] items-center rounded-[var(--ss-radius-sm)] px-1"
           >
-            <Logo />
+            <Logo className="max-sm:[&>span]:hidden" />
           </Link>
 
           {showLiveBadge && (
@@ -177,7 +178,7 @@ function StudioWorkspace() {
 
         <div className="flex shrink-0 items-center gap-2">
           {streak > 0 && (
-            <Chip tone="hit" className="whitespace-nowrap">
+            <Chip tone="hit" className={`whitespace-nowrap ${showLiveBadge ? "max-sm:hidden" : ""}`}>
               <span aria-hidden="true">🔥</span>
               <span className="sm:hidden">{streak}</span>
               <span className="hidden sm:inline">{streak}-day streak</span>
@@ -190,7 +191,7 @@ function StudioWorkspace() {
             onClick={handleToggleMic}
             aria-pressed={pitch.status === "on"}
             aria-label={pitch.status === "on" ? "Turn off microphone" : "Turn on microphone"}
-            className={`inline-flex min-h-[var(--ss-tap)] items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-[length:var(--ss-text-xs)] font-medium transition-colors duration-[var(--ss-dur-fast)] cursor-pointer sm:px-3.5 ${
+            className={`inline-flex min-h-[var(--ss-tap)] min-w-[var(--ss-tap)] items-center justify-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-[length:var(--ss-text-xs)] font-medium transition-colors duration-[var(--ss-dur-fast)] cursor-pointer sm:px-3.5 ${
               pitch.status === "on"
                 ? "border-[color-mix(in_srgb,var(--ss-hit)_40%,transparent)] bg-[color-mix(in_srgb,var(--ss-hit)_14%,transparent)] text-[var(--ss-hit)]"
                 : pitch.status === "denied" || pitch.status === "error"
@@ -224,7 +225,7 @@ function StudioWorkspace() {
               onClick={() => void signOut()}
               aria-label="Sign out"
               title={user.displayName || user.email || "Sign out"}
-              className="inline-flex min-h-[var(--ss-tap)] items-center gap-1.5 rounded-full border border-[var(--ss-border)] bg-[var(--ss-surface)] px-3 py-1.5 text-[length:var(--ss-text-xs)] font-medium text-[var(--ss-text-muted)] hover:bg-[var(--ss-surface-hover)] hover:text-[var(--ss-text)] transition-colors duration-[var(--ss-dur-fast)] cursor-pointer"
+              className="inline-flex min-h-[var(--ss-tap)] min-w-[var(--ss-tap)] items-center justify-center gap-1.5 rounded-full border border-[var(--ss-border)] bg-[var(--ss-surface)] px-3 py-1.5 text-[length:var(--ss-text-xs)] font-medium text-[var(--ss-text-muted)] hover:bg-[var(--ss-surface-hover)] hover:text-[var(--ss-text)] transition-colors duration-[var(--ss-dur-fast)] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden md:inline max-w-[110px] truncate">
@@ -254,6 +255,8 @@ function StudioWorkspace() {
           )}
         </div>
       )}
+
+      <SyncNotice className="shrink-0" />
 
       {/* 2-Zone Studio Layout (Desktop: Stage + 320px Right Rail; <1024px: Full Stage + BottomSheet) */}
       <main className="flex min-h-0 flex-1 gap-[var(--ss-gap)] pb-[18dvh] lg:pb-0">

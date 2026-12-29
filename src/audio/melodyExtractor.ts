@@ -1,8 +1,8 @@
 // Client-side audio-to-melody extraction using Spotify's @spotify/basic-pitch (lazy-loaded).
 import { midiToNote, type TimedNote } from "../content/songs";
 
-const BASIC_PITCH_MODEL_URL =
-  "https://unpkg.com/@spotify/basic-pitch@1.0.1/model/model.json";
+// Our own copy, from the installed @spotify/basic-pitch package. Update both together.
+const BASIC_PITCH_MODEL_URL = "/models/basic-pitch-1.0.1/model.json";
 const TARGET_SAMPLE_RATE = 22050;
 // Singing vocal range filter: A2 (45) to C6 (84)
 const MIN_VOCAL_MIDI = 45;

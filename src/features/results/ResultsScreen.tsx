@@ -13,6 +13,7 @@ import {
 import { Button } from "../../components/Button";
 import { Chip } from "../../components/Chip";
 import { Logo } from "../../components/Logo";
+import { SyncNotice } from "../../components/SyncNotice";
 import { personas } from "../../content/personas";
 import { songs } from "../../content/songs";
 import { rise, stagger } from "../../design/motion";
@@ -144,6 +145,8 @@ export function ResultsScreen() {
             Studio
           </Link>
         </header>
+
+        <SyncNotice />
 
         <motion.main
           variants={reduceMotion ? undefined : stagger}

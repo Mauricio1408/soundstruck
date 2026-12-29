@@ -46,33 +46,29 @@ function FrozenOutlet() {
   return frozen;
 }
 
+/** Leaves once. The old page stays on screen while it fades out, and must not redirect again. */
+function Redirect({ to }: { to: string }) {
+  const location = useLocation();
+  const [state] = useState({
+    from: `${location.pathname}${location.search}`,
+    fromState: location.state,
+  });
+  return <Navigate to={to} replace state={state} />;
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading, configured } = useAuth();
-  const location = useLocation();
   if (loading) return <PageFallback />;
   if (configured && !user) {
-    return (
-      <Navigate
-        to="/auth"
-        replace
-        state={{ from: `${location.pathname}${location.search}`, fromState: location.state }}
-      />
-    );
+    return <Redirect to="/auth" />;
   }
   return <>{children}</>;
 }
 
 function StudioGuard() {
   const { coachId } = useApp();
-  const location = useLocation();
   if (!coachId) {
-    return (
-      <Navigate
-        to="/onboarding"
-        replace
-        state={{ from: `${location.pathname}${location.search}`, fromState: location.state }}
-      />
-    );
+    return <Redirect to="/onboarding" />;
   }
   return <StudioScreen />;
 }

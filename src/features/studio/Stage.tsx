@@ -119,7 +119,7 @@ export function Stage() {
               value={Math.min(duration, state.elapsed)}
               onChange={(e) => seekTo(Number(e.target.value))}
               aria-label="Song progress"
-              className="absolute inset-0 h-6 w-full -translate-y-2 cursor-pointer opacity-0"
+              className="absolute left-0 top-1/2 h-[var(--ss-tap)] w-full -translate-y-1/2 cursor-pointer opacity-0"
             />
           </div>
           <span className="ss-mono w-9 text-right text-[length:var(--ss-text-xs)] text-[var(--ss-text-muted)]">

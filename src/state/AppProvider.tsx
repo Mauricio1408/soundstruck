@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { usePitch } from "../audio/usePitch";
@@ -14,7 +15,16 @@ import { loadVoices, personas, type Persona } from "../content/personas";
 import { songs as builtinSongs, type Song } from "../content/songs";
 import { useAuth } from "./AuthProvider";
 import { newestFirst, newSession, type SessionRecord } from "./history";
-import { claimGuestData, readLocal, updateLocal, type MicMode, type Owner } from "./localData";
+import {
+  claimGuestData,
+  onLocalChange,
+  readLocal,
+  syncStateOf,
+  updateLocal,
+  type MicMode,
+  type Owner,
+  type SyncState,
+} from "./localData";
 import {
   fetchDoneLessons,
   fetchUserProfile,
@@ -30,6 +40,8 @@ export type { MicMode };
 export interface AppContextValue {
   /** Whose data this is: an account's uid, or null for a guest. */
   owner: Owner;
+  syncState: SyncState;
+  retrySync: () => Promise<void>;
   coachId: string | null;
   coach: Persona | null;
   setCoachId: (id: string | null) => void;
@@ -136,6 +148,16 @@ function AppProviderInner({ owner, children }: { owner: Owner; children: ReactNo
     };
   }, [owner]);
 
+  const syncState = useSyncExternalStore(onLocalChange, () => syncStateOf(owner));
+  const retrySync = useCallback(async () => {
+    if (owner !== null) await uploadUnsaved(owner);
+  }, [owner]);
+  useEffect(() => {
+    const onOnline = () => void retrySync();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [retrySync]);
+
   const setCoachId = useCallback(
     (id: string | null) => {
       setCoachIdState(id);
@@ -223,6 +245,8 @@ function AppProviderInner({ owner, children }: { owner: Owner; children: ReactNo
   const value = useMemo<AppContextValue>(
     () => ({
       owner,
+      syncState,
+      retrySync,
       coachId,
       coach,
       setCoachId,
@@ -242,6 +266,8 @@ function AppProviderInner({ owner, children }: { owner: Owner; children: ReactNo
     }),
     [
       owner,
+      syncState,
+      retrySync,
       coachId,
       coach,
       setCoachId,

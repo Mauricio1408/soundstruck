@@ -1,18 +1,4 @@
 {
-  "auth": {
-    "providers": {
-      "emailPassword": true,
-      "googleSignIn": {
-        "oAuthBrandDisplayName": "SoundStruck",
-        "supportEmail": "bergancia.mauriciomanuel1408@gmail.com",
-        "authorizedRedirectUris": [
-          "https://soundstruck-app.firebaseapp.com/__/auth/handler",
-          "https://soundstruck.web.app/__/auth/handler",
-          "http://localhost:5173"
-        ]
-      }
-    }
-  },
   "firestore": {
     "rules": "firestore.rules"
   },

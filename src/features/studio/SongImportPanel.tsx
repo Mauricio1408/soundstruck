@@ -167,7 +167,7 @@ export function SongImportPanel() {
           <button
             type="button"
             onClick={() => setMode("upload")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
+            className={`inline-flex min-h-[var(--ss-tap)] items-center gap-1 whitespace-nowrap rounded px-2 py-1 cursor-pointer ${
               mode === "upload"
                 ? "bg-[var(--ss-surface-active)] text-[var(--ss-text)]"
                 : "text-[var(--ss-text-muted)]"
@@ -179,7 +179,7 @@ export function SongImportPanel() {
           <button
             type="button"
             onClick={() => setMode("internet")}
-            className={`inline-flex items-center gap-1 rounded px-2 py-1 cursor-pointer ${
+            className={`inline-flex min-h-[var(--ss-tap)] items-center gap-1 whitespace-nowrap rounded px-2 py-1 cursor-pointer ${
               mode === "internet"
                 ? "bg-[var(--ss-surface-active)] text-[var(--ss-text)]"
                 : "text-[var(--ss-text-muted)]"
@@ -203,7 +203,7 @@ export function SongImportPanel() {
               onChange={(e) => setUploadTitle(e.target.value)}
               placeholder="Title (optional)"
               aria-label="Song title for lyric lookup"
-              className="rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
+              className="min-h-[var(--ss-tap)] min-w-0 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
             />
             <input
               type="text"
@@ -211,7 +211,7 @@ export function SongImportPanel() {
               onChange={(e) => setUploadArtist(e.target.value)}
               placeholder="Artist (optional)"
               aria-label="Artist name for lyric lookup"
-              className="rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
+              className="min-h-[var(--ss-tap)] min-w-0 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
             />
           </div>
           <input
@@ -225,7 +225,7 @@ export function SongImportPanel() {
             type="button"
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[38px] w-full items-center justify-center gap-2 rounded-[var(--ss-radius-sm)] border border-dashed border-[var(--ss-border-strong)] bg-[var(--ss-surface)] px-3 py-2 text-[length:var(--ss-text-xs)] font-medium text-[var(--ss-text)] hover:bg-[var(--ss-surface-hover)] disabled:opacity-50 cursor-pointer"
+            className="inline-flex min-h-[var(--ss-tap)] w-full items-center justify-center gap-2 rounded-[var(--ss-radius-sm)] border border-dashed border-[var(--ss-border-strong)] bg-[var(--ss-surface)] px-3 py-2 text-[length:var(--ss-text-xs)] font-medium text-[var(--ss-text)] hover:bg-[var(--ss-surface-hover)] disabled:opacity-50 cursor-pointer"
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
             <span>{busy ? `Analyzing… ${progress}%` : "Choose MP3 / WAV file"}</span>
@@ -253,7 +253,7 @@ export function SongImportPanel() {
                 onChange={(e) => setClientIdInput(e.target.value)}
                 placeholder="Jamendo Client ID"
                 aria-label="Jamendo Client ID"
-                className="rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
+                className="min-h-[var(--ss-tap)] min-w-0 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
               />
             </div>
           )}
@@ -265,13 +265,13 @@ export function SongImportPanel() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search vocal tracks (pop, acoustic…)"
               aria-label="Search Jamendo vocal tracks"
-              className="min-w-0 flex-1 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
+              className="min-h-[var(--ss-tap)] min-w-0 flex-1 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-[11px] text-[var(--ss-text)] placeholder:text-[var(--ss-text-faint)]"
             />
             <button
               type="submit"
               disabled={busy}
               aria-label="Search tracks"
-              className="inline-flex h-8 items-center justify-center rounded-[var(--ss-radius-sm)] bg-[var(--ss-coach)] px-2.5 text-[var(--ss-text)] hover:brightness-110 disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[var(--ss-tap)] min-w-[var(--ss-tap)] items-center justify-center rounded-[var(--ss-radius-sm)] bg-[var(--ss-coach)] px-2.5 text-[var(--ss-text)] hover:brightness-110 disabled:opacity-50 cursor-pointer"
             >
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
             </button>
@@ -285,7 +285,7 @@ export function SongImportPanel() {
                   type="button"
                   disabled={busy}
                   onClick={() => void handleLoadJamendo(t)}
-                  className="flex items-center justify-between gap-2 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-left hover:bg-[var(--ss-surface-hover)] disabled:opacity-50 cursor-pointer"
+                  className="flex min-h-[var(--ss-tap)] shrink-0 items-center justify-between gap-2 rounded-[var(--ss-radius-sm)] border border-[var(--ss-border)] bg-[var(--ss-surface)] px-2.5 py-1.5 text-left hover:bg-[var(--ss-surface-hover)] disabled:opacity-50 cursor-pointer"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[11px] font-medium text-[var(--ss-text)]">

@@ -97,6 +97,9 @@ import { AuthProvider, useAuth } from "./AuthProvider";
 (globalThis as Data).IS_REACT_ACT_ENVIRONMENT = true;
 
 const ana: FakeUser = { uid: "ana", displayName: "Ana Test", email: "ana@example.com", photoURL: null };
+// Only for tests with blocked storage: refused entries stay in memory for the whole run.
+const cleo: FakeUser = { uid: "cleo", displayName: "Cleo Test", email: "cleo@example.com", photoURL: null };
+const dina: FakeUser = { uid: "dina", displayName: "Dina Test", email: "dina@example.com", photoURL: null };
 const ben: FakeUser = { uid: "ben", displayName: "Ben Test", email: "ben@example.com", photoURL: null };
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 15))));
@@ -346,15 +349,83 @@ describe("awkward moments", () => {
       throw new Error("blocked");
     });
     const t = await openTab();
-    await signIn(ana);
-    await practise(t, "a1");
-    expect(t.ids()).toEqual(["a1"]);
-    expect(cloudSessions("ana")).toEqual(["a1"]);
-    expect(cloudLessons("ana")).toEqual([3]);
-    expect(fake.docs.get("users/ana")).toMatchObject({ coachId: "ember", micMode: "speakers" });
+    await signIn(cleo);
+    await practise(t, "c1");
+    expect(t.ids()).toEqual(["c1"]);
+    expect(cloudSessions("cleo")).toEqual(["c1"]);
+    expect(cloudLessons("cleo")).toEqual([3]);
+    expect(fake.docs.get("users/cleo")).toMatchObject({ coachId: "ember", micMode: "speakers" });
+    expect(t.app.syncState).toBe("saved");
     blocked.mockRestore();
     await signIn(ben);
     expectNothingOfAna(t);
+  });
+});
+
+describe("telling people their practice isn't in their account", () => {
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const retry = (t: Tab) =>
+    [...t.el.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+  afterEach(() => void vi.useRealTimers());
+
+  it("speaks up after a failed save, and goes away once a retry works", async () => {
+    fake.user = ana;
+    const t = await openTab("/results/a1", { session: take("a1"), owner: "ana" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fake.online = false;
+    await act(async () => t.app.recordSession(take("a1")));
+    await pass(1000);
+    expect(retry(t)).toBeUndefined();
+    await pass(5000);
+    expect(t.el.textContent).toContain("safe in this browser");
+    await act(async () => retry(t)!.click());
+    await pass(100);
+    expect(retry(t)).toBeDefined();
+    fake.online = true;
+    await act(async () => retry(t)!.click());
+    await pass(100);
+    expect(cloudSessions("ana")).toEqual(["a1"]);
+    expect(t.app.syncState).toBe("saved");
+    expect(retry(t)).toBeUndefined();
+  });
+
+  it("stays quiet when saving works", async () => {
+    fake.user = ana;
+    const t = await openTab("/results/a1", { session: take("a1"), owner: "ana" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => t.app.recordSession(take("a1")));
+    await pass(10000);
+    expect(retry(t)).toBeUndefined();
+  });
+
+  it("uploads by itself when the connection returns", async () => {
+    const t = await openTab();
+    await signIn(ana);
+    fake.online = false;
+    await practise(t, "a1");
+    expect(t.app.syncState).toBe("waiting");
+    fake.online = true;
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    await flush();
+    expect(t.app.syncState).toBe("saved");
+    expect(cloudSessions("ana")).toEqual(["a1"]);
+  });
+
+  it("can still retry when neither the browser nor the account took it", async () => {
+    const t = await openTab();
+    await signIn(dina);
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    fake.online = false;
+    await practise(t, "d1");
+    expect(t.app.syncState).toBe("tab-only");
+    fake.online = true;
+    await act(async () => t.app.retrySync());
+    blocked.mockRestore();
+    expect(t.app.syncState).toBe("saved");
+    expect(cloudSessions("dina")).toEqual(["d1"]);
+    expect(cloudLessons("dina")).toEqual([3]);
   });
 });
 
